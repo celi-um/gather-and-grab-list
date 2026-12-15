@@ -28,3 +28,11 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Data comes only from the Google Apps Script web app in `src/lib/mitbring-api.ts`, called straight from the browser (POST as `text/plain` JSON, redirects followed). Why: the owner's sheet is the only backend, and `text/plain` avoids the CORS preflight Apps Script cannot answer.
+- Lists load client-side with `useQuery` (polling), not in route loaders. Why: the admin key and guest name live in localStorage, and a slow Apps Script call must not block SSR.
+- Never hard-code the admin password; it is typed in, kept in localStorage and checked by the script. Why: anything in the bundle is public.
+- Quantity, progress, label and invite-text rules live in `src/lib/list-logic.ts` with tests in `src/test/list-logic.test.ts`. Why: one tested place for the rules the owner specified.
+- List filters are component state, not URL search params; only `?list=` is in the URL. Why: guests re-share the link, and a filtered link would hide items from others.

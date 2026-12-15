@@ -70,29 +70,39 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-done: var(--done);
+  --color-done-foreground: var(--done-foreground);
+  --color-highlight: var(--highlight);
+  --shadow-card: var(--shadow-card);
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque", "DM Sans", ui-sans-serif, system-ui, sans-serif;
 }
 
 :root {
-  --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.129 0.042 264.695);
+  --radius: 1rem;
+  --background: oklch(0.972 0.014 85);
+  --foreground: oklch(0.25 0.03 155);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.129 0.042 264.695);
+  --card-foreground: oklch(0.25 0.03 155);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.129 0.042 264.695);
-  --primary: oklch(0.208 0.042 265.755);
-  --primary-foreground: oklch(0.984 0.003 247.858);
-  --secondary: oklch(0.968 0.007 247.896);
-  --secondary-foreground: oklch(0.208 0.042 265.755);
-  --muted: oklch(0.968 0.007 247.896);
-  --muted-foreground: oklch(0.554 0.046 257.417);
-  --accent: oklch(0.968 0.007 247.896);
-  --accent-foreground: oklch(0.208 0.042 265.755);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.984 0.003 247.858);
-  --border: oklch(0.929 0.013 255.508);
-  --input: oklch(0.929 0.013 255.508);
-  --ring: oklch(0.704 0.04 256.788);
+  --popover-foreground: oklch(0.25 0.03 155);
+  --primary: oklch(0.46 0.11 153);
+  --primary-foreground: oklch(0.985 0.012 90);
+  --secondary: oklch(0.935 0.022 88);
+  --secondary-foreground: oklch(0.25 0.03 155);
+  --muted: oklch(0.945 0.016 88);
+  --muted-foreground: oklch(0.48 0.025 130);
+  --accent: oklch(0.925 0.055 72);
+  --accent-foreground: oklch(0.36 0.08 55);
+  --destructive: oklch(0.56 0.21 27);
+  --destructive-foreground: oklch(0.985 0.012 90);
+  --border: oklch(0.895 0.022 88);
+  --input: oklch(0.86 0.025 88);
+  --ring: oklch(0.46 0.11 153);
+  --done: oklch(0.935 0.05 153);
+  --done-foreground: oklch(0.36 0.1 153);
+  --highlight: oklch(0.74 0.15 58);
+  --shadow-card: 0 1px 2px oklch(0.25 0.03 155 / 6%), 0 8px 24px -12px oklch(0.25 0.03 155 / 18%);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
@@ -152,5 +162,7 @@
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
   }
 }

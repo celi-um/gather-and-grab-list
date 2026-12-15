@@ -1,23 +1,34 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { z } from "zod";
+
+import { AdminHome } from "@/components/mitbring/AdminHome";
+import { GuestList } from "@/components/mitbring/GuestList";
+
+const searchSchema = z.object({
+  list: z.string().optional(),
+});
+
+const description =
+  "Gemeinsame Mitbringlisten für Feiern: Jeder trägt ohne Anmeldung ein, was er mitbringt.";
 
 // The home route ships no og:image, so serve-time hosting can inject the
 // project's social preview (explicit og:image or latest screenshot).
 export const Route = createFileRoute("/")({
+  validateSearch: searchSchema,
+  head: () => ({
+    meta: [
+      { title: "PackIn – Wer bringt was mit?" },
+      { name: "description", content: description },
+      { property: "og:title", content: "PackIn – Wer bringt was mit?" },
+      { property: "og:description", content: description },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
 function Index() {
-  return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
-  );
+  const { list } = Route.useSearch();
+  return list ? <GuestList key={list} listId={list} /> : <AdminHome />;
 }

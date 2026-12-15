@@ -1,0 +1,323 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { CalendarDays, Copy, ExternalLink, Loader2, Lock, LogOut, Plus } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { formatDate, inviteText } from "@/lib/list-logic";
+import { ApiError, createList, fetchAdminLists, type ListInfo } from "@/lib/mitbring-api";
+import { ADMIN_KEY_STORAGE, readStored, writeStored } from "@/lib/storage";
+
+const fieldClass = "h-12 rounded-xl bg-card text-base md:text-base";
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  }
+}
+
+export function AdminHome() {
+  // undefined: storage not read yet; null: signed out.
+  const [adminKey, setAdminKey] = useState<string | null | undefined>(undefined);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAdminKey(readStored(ADMIN_KEY_STORAGE));
+  }, []);
+
+  const signOut = (message: string | null) => {
+    writeStored(ADMIN_KEY_STORAGE, null);
+    setAdminKey(null);
+    setLoginError(message);
+  };
+
+  return (
+    <main className="mx-auto min-h-dvh max-w-xl px-4 pt-8 pb-16">
+      {adminKey === undefined ? null : adminKey === null ? (
+        <Login
+          error={loginError}
+          onSuccess={(key) => {
+            writeStored(ADMIN_KEY_STORAGE, key);
+            setLoginError(null);
+            setAdminKey(key);
+          }}
+        />
+      ) : (
+        <Overview adminKey={adminKey} onSignOut={signOut} />
+      )}
+    </main>
+  );
+}
+
+function Login({ error, onSuccess }: { error: string | null; onSuccess: (key: string) => void }) {
+  const queryClient = useQueryClient();
+  const [password, setPassword] = useState("");
+  const login = useMutation({
+    mutationFn: (key: string) => fetchAdminLists(key),
+    onSuccess: (lists, key) => {
+      queryClient.setQueryData(["adminLists", key], lists);
+      onSuccess(key);
+    },
+  });
+  const message = login.isError
+    ? login.error instanceof ApiError
+      ? "Das Passwort stimmt leider nicht."
+      : "Keine Verbindung. Bitte versuch es noch einmal."
+    : error;
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (password) login.mutate(password);
+  };
+
+  return (
+    <div className="flex min-h-[70dvh] flex-col justify-center">
+      <div className="rounded-3xl bg-card p-6 shadow-card">
+        <div className="flex size-14 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
+          <Lock className="size-6" />
+        </div>
+        <h1 className="mt-4 font-display text-3xl font-extrabold">PackIn</h1>
+        <p className="mt-1 text-muted-foreground">
+          Hier verwaltest du deine Listen. Gäste brauchen kein Passwort – sie nutzen einfach ihren
+          Einladungs-Link.
+        </p>
+        <form onSubmit={submit} className="mt-6 space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="admin-password">Admin-Passwort</Label>
+            <Input
+              id="admin-password"
+              type="password"
+              className={fieldClass}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              required
+            />
+          </div>
+          {message && (
+            <p role="alert" className="text-sm font-medium text-destructive">
+              {message}
+            </p>
+          )}
+          <Button
+            type="submit"
+            disabled={login.isPending || !password}
+            className="h-14 w-full rounded-2xl text-base font-semibold"
+          >
+            {login.isPending && <Loader2 className="size-5 animate-spin" />} Anmelden
+          </Button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function Overview({
+  adminKey,
+  onSignOut,
+}: {
+  adminKey: string;
+  onSignOut: (message: string | null) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [createOpen, setCreateOpen] = useState(false);
+  const queryKey = ["adminLists", adminKey];
+  const query = useQuery({
+    queryKey,
+    queryFn: () => fetchAdminLists(adminKey),
+    retry: (count, error) => !(error instanceof ApiError) && count < 2,
+  });
+
+  // The stored password no longer works: back to the password screen.
+  const rejected = query.error instanceof ApiError;
+  useEffect(() => {
+    if (rejected) onSignOut("Das gespeicherte Passwort stimmt nicht mehr. Bitte gib es neu ein.");
+  }, [rejected, onSignOut]);
+
+  const copyInvite = async (list: ListInfo) => {
+    const url = `${window.location.origin}/?list=${encodeURIComponent(list.listId)}`;
+    const ok = await copyText(inviteText(list.title, list.date, url));
+    if (ok) toast.success("Einladung kopiert – jetzt in WhatsApp einfügen");
+    else toast.error("Kopieren hat nicht geklappt");
+  };
+
+  return (
+    <>
+      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-semibold tracking-wide text-highlight uppercase">
+            Admin-Bereich
+          </p>
+          <h1 className="mt-1 font-display text-4xl font-extrabold">Meine Listen</h1>
+        </div>
+        <Button
+          variant="ghost"
+          className="h-11 rounded-xl px-3 text-muted-foreground"
+          onClick={() => onSignOut(null)}
+        >
+          <LogOut className="size-4" /> Abmelden
+        </Button>
+      </header>
+
+      <Button
+        className="mt-6 h-14 w-full rounded-2xl text-base font-semibold shadow-card"
+        onClick={() => setCreateOpen(true)}
+      >
+        <Plus className="size-5" /> Neue Liste anlegen
+      </Button>
+
+      {query.data ? (
+        query.data.length === 0 ? (
+          <div className="mt-6 rounded-3xl border border-dashed border-input p-8 text-center text-muted-foreground">
+            Du hast noch keine Liste. Leg gleich die erste an!
+          </div>
+        ) : (
+          <ul className="mt-6 space-y-3">
+            {query.data.map((list) => {
+              const date = formatDate(list.date);
+              return (
+                <li key={list.listId} className="rounded-3xl bg-card p-4 shadow-card">
+                  <h2 className="font-display text-2xl leading-snug font-bold break-words">
+                    {list.title || "Ohne Titel"}
+                  </h2>
+                  {date && (
+                    <p className="mt-1 flex items-center gap-1.5 text-muted-foreground">
+                      <CalendarDays className="size-4" /> {date}
+                    </p>
+                  )}
+                  <div className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                    <Button
+                      className="h-12 rounded-2xl bg-accent text-base font-semibold text-accent-foreground shadow-none hover:bg-accent/80"
+                      onClick={() => copyInvite(list)}
+                    >
+                      <Copy className="size-4" /> Einladung kopieren
+                    </Button>
+                    <Button
+                      asChild
+                      variant="outline"
+                      className="h-12 rounded-2xl px-5 text-base font-semibold shadow-none"
+                    >
+                      <Link to="/" search={{ list: list.listId }}>
+                        <ExternalLink className="size-4" /> Öffnen
+                      </Link>
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )
+      ) : query.isError && !rejected ? (
+        <div className="mt-6 rounded-3xl bg-card p-6 text-center shadow-card">
+          <p className="text-muted-foreground">Die Listen konnten nicht geladen werden.</p>
+          <Button className="mt-4 h-12 rounded-xl px-6 text-base" onClick={() => query.refetch()}>
+            Erneut versuchen
+          </Button>
+        </div>
+      ) : (
+        <p
+          className="mt-10 flex items-center justify-center gap-2 text-muted-foreground"
+          role="status"
+        >
+          <Loader2 className="size-5 animate-spin" /> Listen werden geladen …
+        </p>
+      )}
+
+      <Drawer open={createOpen} onOpenChange={setCreateOpen} shouldScaleBackground={false}>
+        <DrawerContent className="mx-auto max-h-[92dvh] max-w-xl rounded-t-3xl">
+          <DrawerHeader className="text-left">
+            <DrawerTitle className="font-display text-2xl">Neue Liste</DrawerTitle>
+            <DrawerDescription>z. B. Silvester oder Geburtstag</DrawerDescription>
+          </DrawerHeader>
+          <CreateForm
+            adminKey={adminKey}
+            onDone={async () => {
+              setCreateOpen(false);
+              await queryClient.invalidateQueries({ queryKey });
+            }}
+          />
+        </DrawerContent>
+      </Drawer>
+    </>
+  );
+}
+
+function CreateForm({ adminKey, onDone }: { adminKey: string; onDone: () => Promise<void> }) {
+  const [title, setTitle] = useState("");
+  const [date, setDate] = useState("");
+  const mutation = useMutation({
+    mutationFn: (input: { title: string; date: string }) =>
+      createList(adminKey, input.title, input.date),
+    onSuccess: async () => {
+      toast.success("Liste angelegt");
+      await onDone();
+    },
+    onError: (e) =>
+      toast.error(
+        e instanceof ApiError ? e.message : "Keine Verbindung. Bitte versuch es noch einmal.",
+      ),
+  });
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = title.trim();
+    if (trimmed) mutation.mutate({ title: trimmed, date });
+  };
+
+  return (
+    <form
+      onSubmit={submit}
+      className="space-y-4 overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+    >
+      <div className="space-y-1.5">
+        <Label htmlFor="list-title">Titel</Label>
+        <Input
+          id="list-title"
+          className={fieldClass}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          maxLength={80}
+          required
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="list-date">Datum (optional)</Label>
+        <Input
+          id="list-date"
+          type="date"
+          className={fieldClass}
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+        />
+      </div>
+      <Button
+        type="submit"
+        disabled={mutation.isPending || !title.trim()}
+        className="h-14 w-full rounded-2xl text-base font-semibold"
+      >
+        {mutation.isPending && <Loader2 className="size-5 animate-spin" />} Liste anlegen
+      </Button>
+    </form>
+  );
+}
