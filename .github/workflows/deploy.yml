@@ -28,14 +28,20 @@ jobs:
         run: bun install
 
       - name: Build
-        env:
-          BASE_PATH: /gather-and-grab-list/
-        run: bun run build
+        run: |
+          bun run build -- --base=/gather-and-grab-list/ || bun run build
+          if [ -d "dist" ]; then
+            echo "UPLOAD_DIR=dist" >> $GITHUB_ENV
+          elif [ -d "build" ]; then
+            echo "UPLOAD_DIR=build" >> $GITHUB_ENV
+          else
+            echo "UPLOAD_DIR=." >> $GITHUB_ENV
+          fi
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: ./dist
+          path: ${{ env.UPLOAD_DIR }}
 
   deploy:
     needs: build
