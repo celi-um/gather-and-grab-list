@@ -1,6 +1,7 @@
 // Call only from effects or event handlers: localStorage does not exist during SSR.
 export const ADMIN_KEY_STORAGE = "mitbringliste_admin_key";
 export const NAME_STORAGE = "mitbringliste_name";
+export const THEME_STORAGE = "packin_theme";
 
 export function readStored(key: string): string | null {
   try {

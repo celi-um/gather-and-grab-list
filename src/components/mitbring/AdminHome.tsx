@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatDate, inviteText } from "@/lib/list-logic";
 import { ApiError, createList, fetchAdminLists, type ListInfo } from "@/lib/mitbring-api";
+import { ThemeToggle } from "@/components/mitbring/ThemeToggle";
 import { ADMIN_KEY_STORAGE, readStored, writeStored } from "@/lib/storage";
 
 const fieldClass = "h-12 rounded-xl bg-card text-base md:text-base";
@@ -53,7 +54,7 @@ export function AdminHome() {
   };
 
   return (
-    <main className="mx-auto min-h-dvh max-w-xl px-4 pt-8 pb-16">
+    <main className="mx-auto min-h-dvh max-w-xl overflow-x-hidden px-4 pt-8 pb-16">
       {adminKey === undefined ? null : adminKey === null ? (
         <Login
           error={loginError}
@@ -94,8 +95,11 @@ function Login({ error, onSuccess }: { error: string | null; onSuccess: (key: st
   return (
     <div className="flex min-h-[70dvh] flex-col justify-center">
       <div className="rounded-3xl bg-card p-6 shadow-card">
-        <div className="flex size-14 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
-          <Lock className="size-6" />
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex size-14 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
+            <Lock className="size-6" />
+          </div>
+          <ThemeToggle />
         </div>
         <h1 className="mt-4 font-display text-3xl font-extrabold">PackIn</h1>
         <p className="mt-1 text-muted-foreground">
@@ -164,20 +168,22 @@ function Overview({
 
   return (
     <>
-      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
+      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
         <div className="min-w-0">
-          <p className="text-sm font-semibold tracking-wide text-highlight uppercase">
-            Admin-Bereich
-          </p>
-          <h1 className="mt-1 font-display text-4xl font-extrabold">Meine Listen</h1>
+          <p className="text-sm font-semibold tracking-wide text-brand uppercase">Admin-Bereich</p>
+          <h1 className="mt-1 font-display text-4xl font-extrabold break-words">Meine Listen</h1>
         </div>
-        <Button
-          variant="ghost"
-          className="h-11 rounded-xl px-3 text-muted-foreground"
-          onClick={() => onSignOut(null)}
-        >
-          <LogOut className="size-4" /> Abmelden
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            aria-label="Abmelden"
+            onClick={() => onSignOut(null)}
+            className="flex size-11 items-center justify-center rounded-xl text-muted-foreground transition-colors active:bg-accent"
+          >
+            <LogOut className="size-5" />
+          </button>
+          <ThemeToggle />
+        </div>
       </header>
 
       <Button
@@ -197,7 +203,7 @@ function Overview({
             {query.data.map((list) => {
               const date = formatDate(list.date);
               return (
-                <li key={list.listId} className="rounded-3xl bg-card p-4 shadow-card">
+                <li key={list.listId} className="min-w-0 rounded-3xl bg-card p-4 shadow-card">
                   <h2 className="font-display text-2xl leading-snug font-bold break-words">
                     {list.title || "Ohne Titel"}
                   </h2>
@@ -206,17 +212,18 @@ function Overview({
                       <CalendarDays className="size-4" /> {date}
                     </p>
                   )}
-                  <div className="mt-4 grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                  <div className="mt-4 flex min-w-0 flex-wrap gap-2">
                     <Button
-                      className="h-12 rounded-2xl bg-accent text-base font-semibold text-accent-foreground shadow-none hover:bg-accent/80"
+                      className="h-12 max-w-full min-w-0 flex-[1_1_12rem] rounded-2xl bg-accent px-3 text-base font-semibold text-accent-foreground shadow-none hover:bg-accent/80"
                       onClick={() => copyInvite(list)}
                     >
-                      <Copy className="size-4" /> Einladung kopieren
+                      <Copy className="size-4" />{" "}
+                      <span className="truncate">Einladung kopieren</span>
                     </Button>
                     <Button
                       asChild
                       variant="outline"
-                      className="h-12 rounded-2xl px-5 text-base font-semibold shadow-none"
+                      className="h-12 max-w-full min-w-0 flex-[1_1_7rem] rounded-2xl px-3 text-base font-semibold shadow-none"
                     >
                       <Link to="/" search={{ list: list.listId }}>
                         <ExternalLink className="size-4" /> Öffnen

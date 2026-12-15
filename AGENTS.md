@@ -36,3 +36,4 @@ use the editor.
 - Never hard-code the admin password; it is typed in, kept in localStorage and checked by the script. Why: anything in the bundle is public.
 - Quantity, progress, label and invite-text rules live in `src/lib/list-logic.ts` with tests in `src/test/list-logic.test.ts`. Why: one tested place for the rules the owner specified.
 - List filters are component state, not URL search params; only `?list=` is in the URL. Why: guests re-share the link, and a filtered link would hide items from others.
+- Dark mode is the `dark` class on `<html>`, set before paint by the inline script in `src/routes/__root.tsx` (stored choice, else system preference) and flipped by `ThemeToggle`. Why: a class set after hydration flashes the wrong theme.

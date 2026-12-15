@@ -101,7 +101,8 @@ export function addItem(input: {
   note: string;
   neededQty: number;
 }) {
-  return post({ action: "addItem", ...input });
+  // Resolves to the new item's id ("" if the script did not send one).
+  return post({ action: "addItem", ...input }).then((data) => str(data["itemId"]));
 }
 
 export function claimItem(input: {

@@ -16,6 +16,11 @@ export function itemLabel(item: Pick<Item, "itemName" | "neededQty">): string {
   return item.neededQty > 1 ? `${item.neededQty}× ${item.itemName}` : item.itemName;
 }
 
+/** Adding an item and bringing it yourself: the full needed amount unless a smaller one was picked. */
+export function selfClaimQty(picked: number | null, neededQty: number): number {
+  return Math.max(1, Math.min(picked ?? neededQty, neededQty));
+}
+
 export function progress(items: Item[]) {
   const needed = items.reduce((sum, i) => sum + i.neededQty, 0);
   const claimed = items.reduce((sum, i) => sum + Math.min(i.neededQty, claimedQty(i)), 0);

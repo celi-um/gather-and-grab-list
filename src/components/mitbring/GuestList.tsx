@@ -5,6 +5,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { QtyStepper } from "@/components/mitbring/QtyStepper";
+import { ThemeToggle } from "@/components/mitbring/ThemeToggle";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,7 +27,15 @@ import {
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { categories, categoryOf, formatDate, itemLabel, openQty, progress } from "@/lib/list-logic";
+import {
+  categories,
+  categoryOf,
+  formatDate,
+  itemLabel,
+  openQty,
+  progress,
+  selfClaimQty,
+} from "@/lib/list-logic";
 import {
   addItem,
   ApiError,
@@ -96,7 +106,7 @@ export function GuestList({ listId }: { listId: string }) {
 
   if (!query.data) {
     return (
-      <main className="mx-auto flex min-h-dvh max-w-xl flex-col px-4 py-6">
+      <main className="mx-auto flex min-h-dvh max-w-xl flex-col overflow-x-hidden px-4 py-6">
         {backLink}
         <div className="flex flex-1 flex-col items-center justify-center text-center">
           {query.isError ? (
@@ -141,11 +151,16 @@ export function GuestList({ listId }: { listId: string }) {
   const date = formatDate(list.date);
 
   return (
-    <main className="mx-auto min-h-dvh max-w-xl px-4 pt-4 pb-32">
+    <main className="mx-auto min-h-dvh max-w-xl overflow-x-hidden px-4 pt-4 pb-32">
       {backLink}
       <header className="pt-2">
-        <p className="text-sm font-semibold tracking-wide text-highlight uppercase">PackIn · Mitbringliste</p>
-        <h1 className="mt-1 font-display text-4xl leading-tight font-extrabold text-balance">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+          <p className="min-w-0 truncate text-sm font-semibold tracking-wide text-brand uppercase">
+            PackIn · Mitbringliste
+          </p>
+          <ThemeToggle />
+        </div>
+        <h1 className="mt-1 font-display text-4xl leading-tight font-extrabold text-balance break-words">
           {list.title || "Mitbringliste"}
         </h1>
         {date && (
@@ -554,14 +569,47 @@ function AddItemForm({
   const [category, setCategory] = useState("");
   const [note, setNote] = useState("");
   const [neededQty, setNeededQty] = useState(1);
+  const [bringSelf, setBringSelf] = useState(false);
+  const [selfName, setSelfName] = useState("");
+  // null: "the full amount", which follows neededQty until a smaller one is picked.
+  const [selfQty, setSelfQty] = useState<number | null>(null);
+  const ownQty = selfClaimQty(selfQty, neededQty);
+
+  useEffect(() => {
+    setSelfName(readStored(NAME_STORAGE) ?? "");
+  }, []);
+
   const suggestions = [
     ...new Set([...SUGGESTED_CATEGORIES, ...existingCategories.filter((c) => c !== "Sonstiges")]),
   ];
 
   const mutation = useMutation({
-    mutationFn: addItem,
-    onSuccess: async () => {
-      toast.success("Artikel hinzugefügt");
+    mutationFn: async (input: Parameters<typeof addItem>[0] & { claimName: string | null }) => {
+      const { claimName, ...item } = input;
+      let itemId = await addItem(item);
+      if (!claimName) return "added" as const;
+      try {
+        if (!itemId) {
+          // The script sent no id: find the item we just created in the fresh list.
+          const fresh = await fetchList(listId);
+          itemId =
+            fresh.items.filter((i) => i.itemName === item.itemName && i.claims.length === 0).at(-1)
+              ?.itemId ?? "";
+        }
+        if (!itemId) return "claimFailed" as const;
+        await claimItem({ listId, itemId, name: claimName, qty: ownQty, note: "" });
+        return "claimed" as const;
+      } catch {
+        return "claimFailed" as const;
+      }
+    },
+    onSuccess: async (result) => {
+      if (result === "claimed") toast.success("Hinzugefügt und für dich eingetragen");
+      else if (result === "added") toast.success("Artikel hinzugefügt");
+      else
+        toast.error(
+          "Artikel angelegt, aber das Eintragen hat nicht geklappt. Bitte trag dich in der Liste ein.",
+        );
       await onDone();
     },
     onError: (e) => toast.error(errorText(e)),
@@ -570,13 +618,16 @@ function AddItemForm({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = itemName.trim();
-    if (!trimmed) return;
+    const claimName = bringSelf ? selfName.trim() : null;
+    if (!trimmed || claimName === "") return;
+    if (claimName) writeStored(NAME_STORAGE, claimName);
     mutation.mutate({
       listId,
       itemName: trimmed,
       category: category.trim(),
       note: note.trim(),
       neededQty,
+      claimName,
     });
   };
 
@@ -641,9 +692,41 @@ function AddItemForm({
           maxLength={120}
         />
       </div>
+      <div className="rounded-2xl bg-muted p-3">
+        <label className="flex min-h-11 cursor-pointer items-center gap-3 font-semibold">
+          <Checkbox
+            checked={bringSelf}
+            onCheckedChange={(v) => setBringSelf(v === true)}
+            className="size-6 rounded-md"
+          />
+          <span className="min-w-0">Ich bringe das direkt selbst mit</span>
+        </label>
+        {bringSelf && (
+          <div className="mt-3 space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="self-name">Dein Name</Label>
+              <Input
+                id="self-name"
+                className={fieldClass}
+                value={selfName}
+                onChange={(e) => setSelfName(e.target.value)}
+                autoComplete="given-name"
+                maxLength={60}
+                required
+              />
+            </div>
+            {neededQty > 1 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="self-qty">Wie viele bringst du mit? (von {neededQty})</Label>
+                <QtyStepper id="self-qty" value={ownQty} max={neededQty} onChange={setSelfQty} />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
       <Button
         type="submit"
-        disabled={mutation.isPending || !itemName.trim()}
+        disabled={mutation.isPending || !itemName.trim() || (bringSelf && !selfName.trim())}
         className="h-14 w-full rounded-2xl text-base font-semibold"
       >
         {mutation.isPending && <Loader2 className="size-5 animate-spin" />} Hinzufügen

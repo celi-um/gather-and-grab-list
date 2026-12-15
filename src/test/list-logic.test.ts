@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { formatDate, inviteText, itemLabel, openQty, progress } from "@/lib/list-logic";
+import {
+  formatDate,
+  inviteText,
+  itemLabel,
+  openQty,
+  progress,
+  selfClaimQty,
+} from "@/lib/list-logic";
 import type { Item } from "@/lib/mitbring-api";
 
 const item = (neededQty: number, claimQtys: number[] = []): Item => ({
@@ -22,6 +29,12 @@ describe("Mitbringlisten-Regeln", () => {
     expect(openQty(item(3, [1]))).toBe(2);
     expect(openQty(item(3, [1, 2]))).toBe(0);
     expect(openQty(item(1, [2]))).toBe(0);
+  });
+
+  it("nimmt beim direkten Mitbringen standardmäßig die volle Menge", () => {
+    expect(selfClaimQty(null, 4)).toBe(4);
+    expect(selfClaimQty(2, 4)).toBe(2);
+    expect(selfClaimQty(5, 3)).toBe(3);
   });
 
   it("berechnet den Fortschritt über alle Artikel", () => {
