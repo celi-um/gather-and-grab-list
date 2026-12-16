@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CalendarDays, Copy, ExternalLink, Loader2, Lock, LogOut, Plus } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
@@ -15,28 +15,19 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { formatDate, inviteText } from "@/lib/list-logic";
-import { ApiError, createList, fetchAdminLists, type ListInfo } from "@/lib/mitbring-api";
+import { copyText } from "@/lib/clipboard";
+import {
+  ApiError,
+  createList,
+  fetchAdminLists,
+  verifyAdmin,
+  type ListInfo,
+} from "@/lib/mitbring-api";
+import { ActivityLog } from "@/components/mitbring/ActivityLog";
+import { fieldClass } from "@/components/mitbring/shared";
 import { ThemeToggle } from "@/components/mitbring/ThemeToggle";
-import { ADMIN_KEY_STORAGE, readStored, writeStored } from "@/lib/storage";
-
-const fieldClass = "h-12 rounded-xl bg-card text-base md:text-base";
-
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
-  }
-}
+import { ADMIN_KEY_STORAGE, NAME_STORAGE, readStored, writeStored } from "@/lib/storage";
+import { cn } from "@/lib/utils";
 
 export function AdminHome() {
   // undefined: storage not read yet; null: signed out.
@@ -72,14 +63,11 @@ export function AdminHome() {
 }
 
 function Login({ error, onSuccess }: { error: string | null; onSuccess: (key: string) => void }) {
-  const queryClient = useQueryClient();
   const [password, setPassword] = useState("");
+  // The script checks the password; the app never knows the right one.
   const login = useMutation({
-    mutationFn: (key: string) => fetchAdminLists(key),
-    onSuccess: (lists, key) => {
-      queryClient.setQueryData(["adminLists", key], lists);
-      onSuccess(key);
-    },
+    mutationFn: (key: string) => verifyAdmin(key),
+    onSuccess: (_data, key) => onSuccess(key),
   });
   const message = login.isError
     ? login.error instanceof ApiError
@@ -146,6 +134,7 @@ function Overview({
 }) {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
+  const [tab, setTab] = useState<"lists" | "log">("lists");
   const queryKey = ["adminLists", adminKey];
   const query = useQuery({
     queryKey,
@@ -186,9 +175,74 @@ function Overview({
         </div>
       </header>
 
+      <div className="mt-5 grid grid-cols-2 gap-1 rounded-2xl bg-secondary p-1">
+        {(
+          [
+            { label: "Listen", value: "lists" },
+            { label: "Verlauf", value: "log" },
+          ] as const
+        ).map((t) => (
+          <button
+            key={t.value}
+            type="button"
+            aria-pressed={tab === t.value}
+            onClick={() => setTab(t.value)}
+            className={cn(
+              "h-11 rounded-xl text-base font-semibold transition-colors",
+              tab === t.value ? "bg-card shadow-sm" : "text-muted-foreground",
+            )}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "log" ? (
+        <ActivityLog adminKey={adminKey} lists={query.data ?? []} />
+      ) : (
+        <ListsTab
+          query={query}
+          rejected={rejected}
+          onCreate={() => setCreateOpen(true)}
+          onCopy={copyInvite}
+        />
+      )}
+
+      <Drawer open={createOpen} onOpenChange={setCreateOpen} shouldScaleBackground={false}>
+        <DrawerContent className="mx-auto max-h-[92dvh] max-w-xl rounded-t-3xl">
+          <DrawerHeader className="text-left">
+            <DrawerTitle className="font-display text-2xl">Neue Liste</DrawerTitle>
+            <DrawerDescription>z. B. Silvester oder Geburtstag</DrawerDescription>
+          </DrawerHeader>
+          <CreateForm
+            adminKey={adminKey}
+            onDone={async () => {
+              setCreateOpen(false);
+              await queryClient.invalidateQueries({ queryKey });
+            }}
+          />
+        </DrawerContent>
+      </Drawer>
+    </>
+  );
+}
+
+function ListsTab({
+  query,
+  rejected,
+  onCreate,
+  onCopy,
+}: {
+  query: UseQueryResult<ListInfo[]>;
+  rejected: boolean;
+  onCreate: () => void;
+  onCopy: (list: ListInfo) => void;
+}) {
+  return (
+    <>
       <Button
         className="mt-6 h-14 w-full rounded-2xl text-base font-semibold shadow-card"
-        onClick={() => setCreateOpen(true)}
+        onClick={onCreate}
       >
         <Plus className="size-5" /> Neue Liste anlegen
       </Button>
@@ -215,7 +269,7 @@ function Overview({
                   <div className="mt-4 flex min-w-0 flex-wrap gap-2">
                     <Button
                       className="h-12 max-w-full min-w-0 flex-[1_1_12rem] rounded-2xl bg-accent px-3 text-base font-semibold text-accent-foreground shadow-none hover:bg-accent/80"
-                      onClick={() => copyInvite(list)}
+                      onClick={() => onCopy(list)}
                     >
                       <Copy className="size-4" />{" "}
                       <span className="truncate">Einladung kopieren</span>
@@ -250,22 +304,6 @@ function Overview({
           <Loader2 className="size-5 animate-spin" /> Listen werden geladen …
         </p>
       )}
-
-      <Drawer open={createOpen} onOpenChange={setCreateOpen} shouldScaleBackground={false}>
-        <DrawerContent className="mx-auto max-h-[92dvh] max-w-xl rounded-t-3xl">
-          <DrawerHeader className="text-left">
-            <DrawerTitle className="font-display text-2xl">Neue Liste</DrawerTitle>
-            <DrawerDescription>z. B. Silvester oder Geburtstag</DrawerDescription>
-          </DrawerHeader>
-          <CreateForm
-            adminKey={adminKey}
-            onDone={async () => {
-              setCreateOpen(false);
-              await queryClient.invalidateQueries({ queryKey });
-            }}
-          />
-        </DrawerContent>
-      </Drawer>
     </>
   );
 }
@@ -275,7 +313,7 @@ function CreateForm({ adminKey, onDone }: { adminKey: string; onDone: () => Prom
   const [date, setDate] = useState("");
   const mutation = useMutation({
     mutationFn: (input: { title: string; date: string }) =>
-      createList(adminKey, input.title, input.date),
+      createList(adminKey, input.title, input.date, readStored(NAME_STORAGE) ?? ""),
     onSuccess: async () => {
       toast.success("Liste angelegt");
       await onDone();

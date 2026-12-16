@@ -59,3 +59,87 @@ export function inviteText(title: string, date: string, url: string): string {
   const when = formatDate(date);
   return `Hallo! 🎉 Für „${title}“${when ? ` am ${when}` : ""} gibt es eine Mitbringliste. Trag bitte hier ein, was du mitbringst:\n${url}`;
 }
+
+/** "Noch 1 von 5 offen": the rest is always neededQty minus all claimed pieces. */
+export function openLabel(item: Item): string {
+  return `Noch ${openQty(item)} von ${item.neededQty} offen`;
+}
+
+/** Names match regardless of case and surrounding spaces; an empty name matches nobody. */
+export function sameName(a: string, b: string): boolean {
+  const x = a.trim().toLocaleLowerCase("de");
+  return x !== "" && x === b.trim().toLocaleLowerCase("de");
+}
+
+/** Every claim the given guest took over, with its item. */
+export function myClaims(items: Item[], name: string) {
+  return items.flatMap((item) =>
+    item.claims.filter((claim) => sameName(claim.name, name)).map((claim) => ({ item, claim })),
+  );
+}
+
+/** Admins may edit and delete every item, guests only the ones they added. */
+export function canEditItem(item: Pick<Item, "createdBy">, name: string, isAdmin: boolean) {
+  return isAdmin || sameName(item.createdBy, name);
+}
+
+/** The needed amount can never drop below 1 or below what is already claimed. */
+export function minNeededQty(item: Item): number {
+  return Math.max(1, claimedQty(item));
+}
+
+/** Checklist for a notes app: "- [ ] 2x Nudelsalat (Salate) – Notiz: ohne Mayo". */
+export function shoppingList(title: string, items: Item[], name: string): string {
+  const lines = myClaims(items, name).map(({ item, claim }) => {
+    const notes = [item.note.trim(), claim.note.trim()].filter(Boolean).join("; ");
+    return `- [${claim.bought ? "x" : " "}] ${claim.qty}x ${item.itemName}${
+      item.category ? ` (${item.category})` : ""
+    }${notes ? ` – Notiz: ${notes}` : ""}`;
+  });
+  return [`Einkaufsliste${title ? ` – ${title}` : ""}`, ...lines].join("\n");
+}
+
+const ACTION_LABELS: Record<string, string> = {
+  additem: "Hinzugefügt",
+  updateitem: "Bearbeitet",
+  deleteitem: "Gelöscht",
+  claimitem: "Übernommen",
+  unclaimitem: "Ausgetragen",
+  togglebought: "Besorgt-Status",
+  createlist: "Liste erstellt",
+};
+
+export function actionLabel(action: string): string {
+  return ACTION_LABELS[action.trim().toLowerCase()] ?? action;
+}
+
+/** Keeps the entries whose name, list, action or details contain the search text. */
+export function filterLogs<
+  T extends { actorName: string; listTitle: string; action: string; details: string },
+>(logs: T[], search: string): T[] {
+  const q = search.trim().toLocaleLowerCase("de");
+  if (!q) return logs;
+  return logs.filter((l) =>
+    [l.actorName, l.listTitle, actionLabel(l.action), l.details].some((v) =>
+      v.toLocaleLowerCase("de").includes(q),
+    ),
+  );
+}
+
+export function formatTimestamp(timestamp: string): string {
+  const t = timestamp.trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(t)) {
+    const parsed = new Date(t);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toLocaleString("de-DE", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "Europe/Berlin",
+      });
+    }
+  }
+  return t;
+}

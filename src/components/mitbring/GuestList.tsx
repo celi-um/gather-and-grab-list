@@ -1,10 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, CalendarDays, Check, Loader2, Plus, Trash2, X } from "lucide-react";
+import { ArrowLeft, CalendarDays, Check, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
+import { EditItemForm } from "@/components/mitbring/EditItemForm";
+import { HelpButton } from "@/components/mitbring/HelpButton";
+import { MyListBar } from "@/components/mitbring/MyListBar";
 import { QtyStepper } from "@/components/mitbring/QtyStepper";
+import { errorText, fieldClass } from "@/components/mitbring/shared";
 import { ThemeToggle } from "@/components/mitbring/ThemeToggle";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -27,14 +31,20 @@ import {
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { copyText, deliverTextFile } from "@/lib/clipboard";
 import {
+  canEditItem,
   categories,
   categoryOf,
   formatDate,
   itemLabel,
+  myClaims,
+  openLabel,
   openQty,
   progress,
+  sameName,
   selfClaimQty,
+  shoppingList,
 } from "@/lib/list-logic";
 import {
   addItem,
@@ -42,32 +52,40 @@ import {
   claimItem,
   deleteItem,
   fetchList,
+  toggleBought,
   unclaimItem,
   type Claim,
   type Item,
+  type ListData,
 } from "@/lib/mitbring-api";
 import { ADMIN_KEY_STORAGE, NAME_STORAGE, readStored, writeStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 
 const SUGGESTED_CATEGORIES = ["Essen", "Getränke", "Zubehör"];
-const fieldClass = "h-12 rounded-xl bg-card text-base md:text-base";
-const errorText = (e: unknown) =>
-  e instanceof ApiError ? e.message : "Keine Verbindung. Bitte versuch es noch einmal.";
+type Filter = "all" | "open" | "mine";
 
 export function GuestList({ listId }: { listId: string }) {
   const queryClient = useQueryClient();
   const queryKey = ["list", listId];
   const [adminKey, setAdminKey] = useState<string | null>(null);
-  const [onlyOpen, setOnlyOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
   const [category, setCategory] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [claimTarget, setClaimTarget] = useState<Item | null>(null);
+  const [editTarget, setEditTarget] = useState<Item | null>(null);
   const [unclaimTarget, setUnclaimTarget] = useState<{ item: Item; claim: Claim } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Item | null>(null);
 
   useEffect(() => {
     setAdminKey(readStored(ADMIN_KEY_STORAGE));
+    setName(readStored(NAME_STORAGE) ?? "");
   }, []);
+
+  const saveName = (next: string) => {
+    writeStored(NAME_STORAGE, next);
+    setName(next);
+  };
 
   const query = useQuery({
     queryKey,
@@ -76,6 +94,11 @@ export function GuestList({ listId }: { listId: string }) {
     retry: (count, error) => !(error instanceof ApiError) && count < 2,
   });
   const refresh = () => queryClient.invalidateQueries({ queryKey });
+  // Shows a change at once; the next refresh confirms it from the sheet.
+  const patchItems = (change: (items: Item[]) => Item[]) =>
+    queryClient.setQueryData<ListData>(queryKey, (old) =>
+      old ? { ...old, items: change(old.items) } : old,
+    );
 
   const unclaim = useMutation({
     mutationFn: unclaimItem,
@@ -87,11 +110,37 @@ export function GuestList({ listId }: { listId: string }) {
   });
   const remove = useMutation({
     mutationFn: deleteItem,
-    onSuccess: async () => {
+    onSuccess: async (_data, input) => {
+      patchItems((items) => items.filter((i) => i.itemId !== input.itemId));
       toast.success("Artikel gelöscht");
       await refresh();
     },
     onError: (e) => toast.error(errorText(e)),
+  });
+  const toggle = useMutation({
+    mutationFn: toggleBought,
+    onMutate: async (input) => {
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<ListData>(queryKey);
+      patchItems((items) =>
+        items.map((i) =>
+          i.itemId === input.itemId
+            ? {
+                ...i,
+                claims: i.claims.map((c) =>
+                  c.claimId === input.claimId ? { ...c, bought: input.bought } : c,
+                ),
+              }
+            : i,
+        ),
+      );
+      return { previous };
+    },
+    onError: (e, _input, context) => {
+      if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
+      toast.error(errorText(e));
+    },
+    onSettled: () => refresh(),
   });
 
   const backLink = adminKey ? (
@@ -142,13 +191,37 @@ export function GuestList({ listId }: { listId: string }) {
   const stats = progress(items);
   const allCategories = categories(items);
   const activeCategory = category && allCategories.includes(category) ? category : null;
+  const mineCount = myClaims(items, name).length;
   const visible = items.filter(
-    (i) => (!onlyOpen || openQty(i) > 0) && (!activeCategory || categoryOf(i) === activeCategory),
+    (i) =>
+      (filter !== "open" || openQty(i) > 0) &&
+      (filter !== "mine" || i.claims.some((c) => sameName(c.name, name))) &&
+      (!activeCategory || categoryOf(i) === activeCategory),
   );
   const groups = allCategories
-    .map((name) => ({ name, items: visible.filter((i) => categoryOf(i) === name) }))
+    .map((groupName) => ({
+      name: groupName,
+      items: visible.filter((i) => categoryOf(i) === groupName),
+    }))
     .filter((g) => g.items.length > 0);
   const date = formatDate(list.date);
+  const exportText = shoppingList(list.title, items, name);
+
+  const copyShoppingList = async () => {
+    if (await copyText(exportText))
+      toast.success("Einkaufsliste kopiert – jetzt in Notizen oder WhatsApp einfügen");
+    else toast.error("Kopieren hat nicht geklappt");
+  };
+  const downloadShoppingList = () => {
+    const slug = (list.title || "PackIn").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+    void deliverTextFile(exportText, `Einkaufsliste-${slug || "PackIn"}.txt`);
+  };
+
+  const filters: { label: string; value: Filter; count?: number }[] = [
+    { label: "Alle", value: "all" },
+    { label: "Noch offen", value: "open" },
+    { label: "Meine", value: "mine", count: mineCount },
+  ];
 
   return (
     <main className="mx-auto min-h-dvh max-w-xl overflow-x-hidden px-4 pt-4 pb-32">
@@ -158,7 +231,10 @@ export function GuestList({ listId }: { listId: string }) {
           <p className="min-w-0 truncate text-sm font-semibold tracking-wide text-brand uppercase">
             PackIn · Mitbringliste
           </p>
-          <ThemeToggle />
+          <div className="flex shrink-0 items-center gap-1">
+            <HelpButton />
+            <ThemeToggle />
+          </div>
         </div>
         <h1 className="mt-1 font-display text-4xl leading-tight font-extrabold text-balance break-words">
           {list.title || "Mitbringliste"}
@@ -198,25 +274,37 @@ export function GuestList({ listId }: { listId: string }) {
         </div>
       </section>
 
-      <div className="mt-5 grid grid-cols-2 gap-1 rounded-2xl bg-secondary p-1">
-        {[
-          { label: "Alle", value: false },
-          { label: "Noch offen", value: true },
-        ].map((f) => (
+      <div className="mt-5 grid grid-cols-3 gap-1 rounded-2xl bg-secondary p-1">
+        {filters.map((f) => (
           <button
-            key={f.label}
+            key={f.value}
             type="button"
-            aria-pressed={onlyOpen === f.value}
-            onClick={() => setOnlyOpen(f.value)}
+            aria-pressed={filter === f.value}
+            onClick={() => setFilter(f.value)}
             className={cn(
-              "h-11 rounded-xl text-base font-semibold transition-colors",
-              onlyOpen === f.value ? "bg-card shadow-sm" : "text-muted-foreground",
+              "flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-xl px-1 text-[0.95rem] font-semibold transition-colors",
+              filter === f.value ? "bg-card shadow-sm" : "text-muted-foreground",
             )}
           >
-            {f.label}
+            <span className="truncate">{f.label}</span>
+            {f.count !== undefined && (
+              <span className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground tabular-nums">
+                {f.count}
+              </span>
+            )}
           </button>
         ))}
       </div>
+
+      {filter === "mine" && (
+        <MyListBar
+          name={name}
+          count={mineCount}
+          onName={saveName}
+          onCopy={copyShoppingList}
+          onDownload={downloadShoppingList}
+        />
+      )}
 
       {allCategories.length > 1 && (
         <div className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1" aria-label="Kategorien">
@@ -243,9 +331,13 @@ export function GuestList({ listId }: { listId: string }) {
         <div className="mt-6 rounded-3xl border border-dashed border-input p-8 text-center text-muted-foreground">
           {items.length === 0
             ? "Noch nichts auf der Liste. Füge den ersten Artikel hinzu!"
-            : onlyOpen
-              ? "Hier ist nichts mehr offen. 🎉"
-              : "Keine Artikel in dieser Kategorie."}
+            : filter === "mine"
+              ? name
+                ? "Du hast noch nichts übernommen."
+                : "Trag oben deinen Namen ein, um deine Einträge zu sehen."
+              : filter === "open"
+                ? "Hier ist nichts mehr offen. 🎉"
+                : "Keine Artikel in dieser Kategorie."}
         </div>
       ) : (
         groups.map((group) => (
@@ -258,9 +350,19 @@ export function GuestList({ listId }: { listId: string }) {
                 <ItemCard
                   key={item.itemId}
                   item={item}
-                  isAdmin={!!adminKey}
+                  canEdit={canEditItem(item, name, !!adminKey)}
                   onClaim={() => setClaimTarget(item)}
                   onUnclaim={(claim) => setUnclaimTarget({ item, claim })}
+                  onToggle={(claim, bought) =>
+                    toggle.mutate({
+                      listId,
+                      itemId: item.itemId,
+                      claimId: claim.claimId,
+                      bought,
+                      actorName: name,
+                    })
+                  }
+                  onEdit={() => setEditTarget(item)}
                   onDelete={() => setDeleteTarget(item)}
                 />
               ))}
@@ -287,6 +389,8 @@ export function GuestList({ listId }: { listId: string }) {
           <AddItemForm
             listId={listId}
             existingCategories={allCategories}
+            initialName={name}
+            onName={saveName}
             onDone={async () => {
               setAddOpen(false);
               await refresh();
@@ -311,8 +415,40 @@ export function GuestList({ listId }: { listId: string }) {
                 key={claimTarget.itemId}
                 listId={listId}
                 item={claimTarget}
+                initialName={name}
+                onName={saveName}
                 onDone={async () => {
                   setClaimTarget(null);
+                  await refresh();
+                }}
+              />
+            </>
+          )}
+        </DrawerContent>
+      </Drawer>
+
+      <Drawer
+        open={!!editTarget}
+        onOpenChange={(open) => !open && setEditTarget(null)}
+        shouldScaleBackground={false}
+      >
+        <DrawerContent className="mx-auto max-h-[92dvh] max-w-xl rounded-t-3xl">
+          {editTarget && (
+            <>
+              <DrawerHeader className="text-left">
+                <DrawerTitle className="font-display text-2xl">Artikel bearbeiten</DrawerTitle>
+                <DrawerDescription>{itemLabel(editTarget)}</DrawerDescription>
+              </DrawerHeader>
+              <EditItemForm
+                key={editTarget.itemId}
+                listId={listId}
+                item={editTarget}
+                adminKey={adminKey}
+                actorName={name}
+                onDone={async (patch) => {
+                  const id = editTarget.itemId;
+                  patchItems((all) => all.map((i) => (i.itemId === id ? { ...i, ...patch } : i)));
+                  setEditTarget(null);
                   await refresh();
                 }}
               />
@@ -340,6 +476,7 @@ export function GuestList({ listId }: { listId: string }) {
                     listId,
                     itemId: unclaimTarget.item.itemId,
                     claimId: unclaimTarget.claim.claimId,
+                    actorName: name,
                   });
               }}
             >
@@ -363,8 +500,13 @@ export function GuestList({ listId }: { listId: string }) {
             <AlertDialogAction
               className="h-12 rounded-xl bg-destructive text-base text-destructive-foreground hover:bg-destructive/90"
               onClick={() => {
-                if (deleteTarget && adminKey)
-                  remove.mutate({ adminKey, listId, itemId: deleteTarget.itemId });
+                if (deleteTarget)
+                  remove.mutate({
+                    listId,
+                    itemId: deleteTarget.itemId,
+                    actorName: name,
+                    ...(adminKey ? { adminKey } : {}),
+                  });
               }}
             >
               Löschen
@@ -378,23 +520,28 @@ export function GuestList({ listId }: { listId: string }) {
 
 function ItemCard({
   item,
-  isAdmin,
+  canEdit,
   onClaim,
   onUnclaim,
+  onToggle,
+  onEdit,
   onDelete,
 }: {
   item: Item;
-  isAdmin: boolean;
+  canEdit: boolean;
   onClaim: () => void;
   onUnclaim: (claim: Claim) => void;
+  onToggle: (claim: Claim, bought: boolean) => void;
+  onEdit: () => void;
   onDelete: () => void;
 }) {
-  const open = openQty(item);
-  const done = open === 0;
+  const done = openQty(item) === 0;
+  const iconButton =
+    "flex size-11 items-center justify-center rounded-xl text-muted-foreground transition-colors";
   return (
     <li
       className={cn(
-        "rounded-3xl border bg-card p-4 shadow-card",
+        "min-w-0 rounded-3xl border bg-card p-4 shadow-card",
         done ? "border-done" : "border-transparent",
       )}
     >
@@ -404,30 +551,43 @@ function ItemCard({
             {itemLabel(item)}
           </h3>
           {item.note && <p className="mt-0.5 break-words text-muted-foreground">{item.note}</p>}
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
+          {item.createdBy && (
+            <p className="mt-0.5 text-sm break-words text-muted-foreground">
+              hinzugefügt von {item.createdBy}
+            </p>
+          )}
           {done ? (
-            <span className="inline-flex h-8 items-center gap-1 rounded-full bg-done px-3 text-sm font-semibold text-done-foreground">
+            <span className="mt-2 inline-flex h-8 items-center gap-1 rounded-full bg-done px-3 text-sm font-semibold text-done-foreground">
               <Check className="size-4" /> Vergeben
             </span>
           ) : (
             item.neededQty > 1 && (
-              <span className="inline-flex h-8 items-center rounded-full bg-accent px-3 text-sm font-semibold text-accent-foreground">
-                noch {open} offen
+              <span className="mt-2 inline-flex h-8 items-center rounded-full bg-accent px-3 text-sm font-semibold text-accent-foreground">
+                {openLabel(item)}
               </span>
             )
           )}
-          {isAdmin && (
+        </div>
+        {canEdit && (
+          <div className="-mt-1.5 -mr-1.5 flex shrink-0 items-center">
+            <button
+              type="button"
+              onClick={onEdit}
+              aria-label={`${item.itemName} bearbeiten`}
+              className={cn(iconButton, "active:bg-accent active:text-accent-foreground")}
+            >
+              <Pencil className="size-5" />
+            </button>
             <button
               type="button"
               onClick={onDelete}
               aria-label={`${item.itemName} löschen`}
-              className="flex size-11 items-center justify-center rounded-xl text-muted-foreground active:bg-destructive/10 active:text-destructive"
+              className={cn(iconButton, "active:bg-destructive/10 active:text-destructive")}
             >
               <Trash2 className="size-5" />
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
 
       {item.claims.length > 0 && (
@@ -435,14 +595,21 @@ function ItemCard({
           {item.claims.map((claim) => (
             <li
               key={claim.claimId}
-              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-2xl bg-muted py-1 pr-1 pl-3.5"
+              className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 rounded-2xl bg-muted py-1 pr-1 pl-1"
             >
+              <label className="flex size-10 shrink-0 cursor-pointer items-center justify-center">
+                <Checkbox
+                  checked={claim.bought}
+                  onCheckedChange={(v) => onToggle(claim, v === true)}
+                  aria-label={`${claim.name}: ${item.itemName} besorgt`}
+                  className="size-6 rounded-md"
+                />
+              </label>
               <p className="min-w-0 break-words">
                 <span className="font-semibold">{claim.name}</span>
-                {(item.neededQty > 1 || claim.qty > 1) && (
-                  <span className="text-muted-foreground"> · {claim.qty}×</span>
-                )}
+                <span className="text-muted-foreground"> · {claim.qty}x</span>
                 {claim.note && <span className="text-muted-foreground"> · {claim.note}</span>}
+                {claim.bought && <span className="text-muted-foreground"> · besorgt</span>}
               </p>
               <button
                 type="button"
@@ -473,20 +640,20 @@ function ItemCard({
 function ClaimForm({
   listId,
   item,
+  initialName,
+  onName,
   onDone,
 }: {
   listId: string;
   item: Item;
+  initialName: string;
+  onName: (name: string) => void;
   onDone: () => Promise<void>;
 }) {
   const open = Math.max(1, openQty(item));
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initialName);
   const [note, setNote] = useState("");
   const [qty, setQty] = useState(1);
-
-  useEffect(() => {
-    setName(readStored(NAME_STORAGE) ?? "");
-  }, []);
 
   const mutation = useMutation({
     mutationFn: claimItem,
@@ -501,13 +668,14 @@ function ClaimForm({
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    writeStored(NAME_STORAGE, trimmed);
+    onName(trimmed);
     mutation.mutate({
       listId,
       itemId: item.itemId,
       name: trimmed,
       qty: Math.min(qty, open),
       note: note.trim(),
+      actorName: trimmed,
     });
   };
 
@@ -559,10 +727,14 @@ function ClaimForm({
 function AddItemForm({
   listId,
   existingCategories,
+  initialName,
+  onName,
   onDone,
 }: {
   listId: string;
   existingCategories: string[];
+  initialName: string;
+  onName: (name: string) => void;
   onDone: () => Promise<void>;
 }) {
   const [itemName, setItemName] = useState("");
@@ -570,14 +742,10 @@ function AddItemForm({
   const [note, setNote] = useState("");
   const [neededQty, setNeededQty] = useState(1);
   const [bringSelf, setBringSelf] = useState(false);
-  const [selfName, setSelfName] = useState("");
+  const [selfName, setSelfName] = useState(initialName);
   // null: "the full amount", which follows neededQty until a smaller one is picked.
   const [selfQty, setSelfQty] = useState<number | null>(null);
   const ownQty = selfClaimQty(selfQty, neededQty);
-
-  useEffect(() => {
-    setSelfName(readStored(NAME_STORAGE) ?? "");
-  }, []);
 
   const suggestions = [
     ...new Set([...SUGGESTED_CATEGORIES, ...existingCategories.filter((c) => c !== "Sonstiges")]),
@@ -597,7 +765,14 @@ function AddItemForm({
               ?.itemId ?? "";
         }
         if (!itemId) return "claimFailed" as const;
-        await claimItem({ listId, itemId, name: claimName, qty: ownQty, note: "" });
+        await claimItem({
+          listId,
+          itemId,
+          name: claimName,
+          qty: ownQty,
+          note: "",
+          actorName: claimName,
+        });
         return "claimed" as const;
       } catch {
         return "claimFailed" as const;
@@ -618,18 +793,40 @@ function AddItemForm({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = itemName.trim();
-    const claimName = bringSelf ? selfName.trim() : null;
+    const createdBy = selfName.trim();
+    const claimName = bringSelf ? createdBy : null;
     if (!trimmed || claimName === "") return;
-    if (claimName) writeStored(NAME_STORAGE, claimName);
+    if (createdBy) onName(createdBy);
     mutation.mutate({
       listId,
       itemName: trimmed,
       category: category.trim(),
       note: note.trim(),
       neededQty,
+      createdBy,
       claimName,
     });
   };
+
+  const nameField = (
+    <div className="space-y-1.5">
+      <Label htmlFor="self-name">{bringSelf ? "Dein Name" : "Dein Name (optional)"}</Label>
+      <Input
+        id="self-name"
+        className={fieldClass}
+        value={selfName}
+        onChange={(e) => setSelfName(e.target.value)}
+        autoComplete="given-name"
+        maxLength={60}
+        required={bringSelf}
+      />
+      {!bringSelf && (
+        <p className="text-sm text-muted-foreground">
+          Mit Namen kannst du den Artikel später ändern oder löschen.
+        </p>
+      )}
+    </div>
+  );
 
   return (
     <form
@@ -703,18 +900,7 @@ function AddItemForm({
         </label>
         {bringSelf && (
           <div className="mt-3 space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="self-name">Dein Name</Label>
-              <Input
-                id="self-name"
-                className={fieldClass}
-                value={selfName}
-                onChange={(e) => setSelfName(e.target.value)}
-                autoComplete="given-name"
-                maxLength={60}
-                required
-              />
-            </div>
+            {nameField}
             {neededQty > 1 && (
               <div className="space-y-1.5">
                 <Label htmlFor="self-qty">Wie viele bringst du mit? (von {neededQty})</Label>
@@ -724,6 +910,7 @@ function AddItemForm({
           </div>
         )}
       </div>
+      {!bringSelf && !initialName && nameField}
       <Button
         type="submit"
         disabled={mutation.isPending || !itemName.trim() || (bringSelf && !selfName.trim())}

@@ -2,26 +2,43 @@
 const API_URL =
   "https://script.google.com/macros/s/AKfycbwXwyvso6TiTAhD5qz4Rf0DPDF1mZWgHAD5u2PssCUoeO_ZXS4BimCazj93U1AosbFD/exec";
 
-export type Claim = { claimId: string; name: string; qty: number; note: string };
+export type Claim = { claimId: string; name: string; qty: number; note: string; bought: boolean };
 export type Item = {
   itemId: string;
   category: string;
   itemName: string;
   note: string;
   neededQty: number;
+  /** Name of the guest who added the item; "" when unknown. */
+  createdBy: string;
   claims: Claim[];
 };
 export type ListInfo = { listId: string; title: string; date: string };
 export type ListData = { list: ListInfo; items: Item[] };
+export type LogEntry = {
+  timestamp: string;
+  listId: string;
+  listTitle: string;
+  action: string;
+  actorName: string;
+  isAdmin: boolean;
+  details: string;
+};
 
 /** An error the script itself reported (wrong password, list not found, ...). */
 export class ApiError extends Error {}
 
-const str = (v: unknown): string => (v == null ? "" : String(v));
+const str = (v: unknown): string =>
+  v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
 const qty = (v: unknown): number => {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n > 0 ? n : 1;
 };
+// Sheet cells arrive as booleans or as text such as "TRUE".
+const bool = (v: unknown): boolean =>
+  v === true ||
+  v === 1 ||
+  (typeof v === "string" && ["true", "1", "ja"].includes(v.trim().toLowerCase()));
 const arr = (v: unknown): Record<string, unknown>[] =>
   Array.isArray(v)
     ? (v.filter((x) => x && typeof x === "object") as Record<string, unknown>[])
@@ -74,14 +91,21 @@ export async function fetchList(listId: string): Promise<ListData> {
       itemName: str(it["itemName"]),
       note: str(it["note"]),
       neededQty: qty(it["neededQty"]),
+      createdBy: str(it["createdBy"]).trim(),
       claims: arr(it["claims"]).map((c) => ({
         claimId: str(c["claimId"]),
         name: str(c["name"]),
         qty: qty(c["qty"]),
         note: str(c["note"]),
+        bought: bool(c["bought"]),
       })),
     })),
   };
+}
+
+/** Rejects with an ApiError when the script does not accept the password. */
+export async function verifyAdmin(adminKey: string): Promise<void> {
+  await get({ action: "verifyAdmin", adminKey });
 }
 
 export async function fetchAdminLists(adminKey: string): Promise<ListInfo[]> {
@@ -89,8 +113,29 @@ export async function fetchAdminLists(adminKey: string): Promise<ListInfo[]> {
   return arr(data["lists"]).map(toListInfo);
 }
 
-export async function createList(adminKey: string, title: string, date: string) {
-  const data = await post({ action: "createList", adminKey, title, date });
+/** Newest entries first; entries whose time cannot be read keep the script's order. */
+export async function fetchActivityLog(adminKey: string, listId: string): Promise<LogEntry[]> {
+  const data = await get({
+    action: "getActivityLog",
+    adminKey,
+    ...(listId ? { listId } : {}),
+  });
+  const time = (e: LogEntry) => Date.parse(e.timestamp) || 0;
+  return arr(data["logs"])
+    .map((l) => ({
+      timestamp: str(l["timestamp"]),
+      listId: str(l["listId"]),
+      listTitle: str(l["listTitle"]),
+      action: str(l["action"]),
+      actorName: str(l["actorName"]).trim(),
+      isAdmin: bool(l["isAdmin"]),
+      details: str(l["details"]),
+    }))
+    .sort((a, b) => time(b) - time(a));
+}
+
+export async function createList(adminKey: string, title: string, date: string, actorName: string) {
+  const data = await post({ action: "createList", adminKey, title, date, actorName });
   return str(data["listId"]);
 }
 
@@ -100,6 +145,7 @@ export function addItem(input: {
   itemName: string;
   note: string;
   neededQty: number;
+  createdBy: string;
 }) {
   // Resolves to the new item's id ("" if the script did not send one).
   return post({ action: "addItem", ...input }).then((data) => str(data["itemId"]));
@@ -111,14 +157,49 @@ export function claimItem(input: {
   name: string;
   qty: number;
   note: string;
+  actorName: string;
 }) {
   return post({ action: "claimItem", ...input });
 }
 
-export function unclaimItem(input: { listId: string; itemId: string; claimId: string }) {
+export function unclaimItem(input: {
+  listId: string;
+  itemId: string;
+  claimId: string;
+  actorName: string;
+}) {
   return post({ action: "unclaimItem", ...input });
 }
 
-export function deleteItem(input: { adminKey: string; listId: string; itemId: string }) {
+export function toggleBought(input: {
+  listId: string;
+  itemId: string;
+  claimId: string;
+  bought: boolean;
+  actorName: string;
+}) {
+  return post({ action: "toggleBought", ...input });
+}
+
+/** adminKey is sent only by a signed-in admin; guests are checked by actorName. */
+export function deleteItem(input: {
+  listId: string;
+  itemId: string;
+  actorName: string;
+  adminKey?: string;
+}) {
   return post({ action: "deleteItem", ...input });
+}
+
+export function updateItem(input: {
+  listId: string;
+  itemId: string;
+  category: string;
+  itemName: string;
+  note: string;
+  neededQty: number;
+  actorName: string;
+  adminKey?: string;
+}) {
+  return post({ action: "updateItem", ...input });
 }
