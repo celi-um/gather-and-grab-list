@@ -4,10 +4,10 @@ export const NAME_STORAGE = "mitbringliste_name";
 export const THEME_STORAGE = "packin_theme";
 
 const CACHE_PREFIX = "packin_cache_";
-// "2": since PackSplit a list also holds mode, expenses and payments; "3": members and renames.
-// Older copies are ignored.
+// "2": since PackSplit a list also holds mode, expenses and payments; "3": members and renames;
+// "4": costsDone. Older copies are ignored.
 export const ADMIN_LISTS_CACHE = "adminLists2";
-export const listCacheKey = (listId: string) => `list3_${listId}`;
+export const listCacheKey = (listId: string) => `list4_${listId}`;
 
 /** Per-tab memory (survives a reload, not a new tab): the open tab, filters. */
 export const listTabStorage = (listId: string) => `packin_tab_${listId}`;

@@ -364,6 +364,13 @@ export const withPaypalLink = (d: ListData, name: string, paypalLink: string): L
     ...(paypalLink ? [{ name, paypalLink, paypalRequest: "" }] : []),
   ],
 });
+export const hasCostsDone = (d: ListData, name: string) =>
+  d.costsDone.some((n) => sameName(n, name));
+export const withCostsDone = (d: ListData, name: string, done: boolean): ListData => ({
+  ...d,
+  costsDone: [...d.costsDone.filter((n) => !sameName(n, name)), ...(done ? [name] : [])],
+});
+
 /** A guest asks to change their link (or takes the request back with ""). */
 export const withPaypalRequest = (d: ListData, name: string, paypalRequest: string): ListData => {
   const current = d.paypalLinks.find((l) => sameName(l.name, name));

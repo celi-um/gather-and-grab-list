@@ -67,6 +67,8 @@ export type ListData = {
   /** Names of the people the admin (or their own entries) added to this list. */
   members: string[];
   renames: Rename[];
+  /** Who said "all my costs are in"; the admin settles up when it fits. */
+  costsDone: string[];
 };
 /** A small profile without an account, the same in every list. */
 export type Person = {
@@ -208,6 +210,9 @@ export async function fetchList(listId: string): Promise<ListData> {
       }))
       .filter((l) => l.name && (l.paypalLink || l.paypalRequest)),
     members: (Array.isArray(data["members"]) ? (data["members"] as unknown[]) : [])
+      .map((n) => str(n).trim())
+      .filter(Boolean),
+    costsDone: (Array.isArray(data["costsDone"]) ? (data["costsDone"] as unknown[]) : [])
       .map((n) => str(n).trim())
       .filter(Boolean),
     renames: arr(data["renames"])
@@ -399,7 +404,12 @@ export function resolvePaypalRequest(input: AdminActor & { personId: string; app
   return post({ action: "resolvePaypalRequest", ...input });
 }
 
-/** "All expenses are in"; reopen (admin only) makes PackSplit editable again. */
+/** "All my costs are in" (or taken back): for oneself; the admin also for others. */
+export function markCostsDone(input: Actor & { listId: string; name: string; done: boolean }) {
+  return post({ action: "markCostsDone", ...input });
+}
+
+/** Admin only: "all expenses are in"; reopen makes PackSplit editable again. */
 export function settleUp(input: Actor & { listId: string; reopen: boolean }) {
   return post({ action: "settleUp", ...input });
 }

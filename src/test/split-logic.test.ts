@@ -10,6 +10,7 @@ import {
   centsToInput,
   computeSplits,
   formatEuro,
+  hasCostsDone,
   knownNames,
   linkableClaims,
   linkFor,
@@ -20,6 +21,7 @@ import {
   requestFor,
   settleText,
   simplifyDebts,
+  withCostsDone,
   withPaypalLink,
   withPaypalRequest,
 } from "@/lib/split-logic";
@@ -254,7 +256,14 @@ describe("PackSplit – Rechte und Verknüpfungen", () => {
       paypalLinks: [],
       members: ["Emil", "ben"],
       renames: [],
+      costsDone: ["cem"],
     };
+    expect(hasCostsDone(data, "Cem")).toBe(true);
+    expect(hasCostsDone(withCostsDone(data, "CEM", false), "cem")).toBe(false);
+    expect(withCostsDone(withCostsDone(data, "Ben", true), "ben", true).costsDone).toEqual([
+      "cem",
+      "ben",
+    ]);
     expect(knownNames(data, "ANNA")).toEqual(["ANNA", "Ben", "Cem", "Dana", "Emil"]);
     expect(withPaypalLink(data, "Ben", "https://paypal.me/ben").paypalLinks).toHaveLength(1);
     const withBen = { ...data, paypalLinks: [{ name: "ben", paypalLink: "x", paypalRequest: "" }] };

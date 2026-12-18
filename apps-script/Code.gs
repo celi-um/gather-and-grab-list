@@ -11,7 +11,7 @@
  *   Ausgaben           expenseId | listId | title | amountCents | paidBy | splitType | splitsJson | date | note | linkedItemId | linkedClaimId | createdBy | createdAt
  *   Zahlungen          paymentId | listId | fromName | toName | amountCents | method | paidAt | note | createdBy | createdAt
  *   Personen           personId | name | paypalLink | paypalRequest | paypalRequestedAt | formerNames | createdAt | updatedAt
- *   Listen_Teilnehmer  listId | personId | addedAt
+ *   Listen_Teilnehmer  listId | personId | addedAt | costsDoneAt   (costsDoneAt: „meine Kosten sind alle drin“)
  *   Teilnehmer_Links   (alt, nur noch gelesen: wird beim ersten Anlegen von „Personen“ übernommen)
  *
  * Personen sind kleine Profile ohne Konto: erkannt am Namen, angelegt beim ersten Eintrag
@@ -29,7 +29,7 @@ const LOG_HEADERS = ["timestamp", "listId", "listTitle", "action", "actorName", 
 const EXPENSE_HEADERS = ["expenseId", "listId", "title", "amountCents", "paidBy", "splitType", "splitsJson", "date", "note", "linkedItemId", "linkedClaimId", "createdBy", "createdAt"];
 const PAYMENT_HEADERS = ["paymentId", "listId", "fromName", "toName", "amountCents", "method", "paidAt", "note", "createdBy", "createdAt"];
 const PERSON_HEADERS = ["personId", "name", "paypalLink", "paypalRequest", "paypalRequestedAt", "formerNames", "createdAt", "updatedAt"];
-const MEMBER_HEADERS = ["listId", "personId", "addedAt"];
+const MEMBER_HEADERS = ["listId", "personId", "addedAt", "costsDoneAt"];
 
 const LIST_MODES = ["both", "potluck", "splitwise"];
 const SPLIT_TYPES = ["equal", "exact", "shares"];
@@ -503,7 +503,9 @@ function readPeopleForList(ss, listId) {
   const p = getSheetIfExists(ss, "Personen");
   if (!p) return null;
   const m = getSheetIfExists(ss, "Listen_Teilnehmer");
-  const ids = m ? readRecords(m.sheet).filter((r) => String(r.listId) === String(listId)).map((r) => String(r.personId)) : [];
+  const memberRows = m ? readRecords(m.sheet).filter((r) => String(r.listId) === String(listId)) : [];
+  const ids = memberRows.map((r) => String(r.personId));
+  const doneIds = memberRows.filter((r) => String(r.costsDoneAt || "") !== "").map((r) => String(r.personId));
   const members = readRecords(p.sheet).filter((r) => ids.indexOf(String(r.personId)) !== -1);
   const renames = [];
   members.forEach((r) => {
@@ -514,7 +516,8 @@ function readPeopleForList(ss, listId) {
     paypalLinks: members
       .filter((r) => r.paypalLink || r.paypalRequest)
       .map((r) => ({ name: String(r.name), paypalLink: String(r.paypalLink || ""), paypalRequest: String(r.paypalRequest || "") })),
-    renames: renames
+    renames: renames,
+    costsDone: members.filter((r) => doneIds.indexOf(String(r.personId)) !== -1).map((r) => String(r.name))
   };
 }
 
@@ -827,7 +830,8 @@ function doGet(e) {
     payments: finance.payments,
     paypalLinks: people ? people.paypalLinks : readLegacyLinks(ss, listInfo.listId),
     members: people ? people.members : [],
-    renames: people ? people.renames : []
+    renames: people ? people.renames : [],
+    costsDone: people ? people.costsDone : []
   });
 }
 
@@ -1116,12 +1120,29 @@ function doPost(e) {
         log("PackSplit wieder geöffnet", actor || "Admin", "");
         return jsonResponse({ success: true, financeStatus: "open" });
       }
-      if (!actor && !isAdmin) return jsonResponse({ error: "Bitte gib zuerst deinen Namen ein." });
+      // Abrechnen macht nur der Admin; Gäste melden „meine Kosten sind drin“ (markCostsDone).
+      if (!isAdmin) return jsonResponse({ error: "Abrechnen kann nur der Admin." });
       if (listInfo.financeStatus === "settled") return jsonResponse({ success: true, financeStatus: "settled", settledAt: listInfo.settledAt });
       const settledAt = new Date().toISOString();
       updateRecord(overview, ocol, listInfo.rowIndex, { financeStatus: "settled", settledAt: settledAt });
       log("Abgerechnet", actor, "Alle Ausgaben sind drin");
       return jsonResponse({ success: true, financeStatus: "settled", settledAt: settledAt });
+    }
+
+    // „Meine Kosten sind alle drin“: jeder für sich, der Admin auch für andere.
+    if (action === "markCostsDone") {
+      const name = cleanName(body.name);
+      if (!name) return jsonResponse({ error: "Bitte gib zuerst deinen Namen ein." });
+      if (!isAdmin && !sameName(name, actor)) {
+        return jsonResponse({ error: "Das kannst du nur für dich selbst angeben." });
+      }
+      const people = getPeople(ss);
+      const person = ensurePerson(people, name, listInfo.listId);
+      const row = people.memberRows.find((m) => String(m.listId) === String(listInfo.listId) && String(m.personId) === String(person.personId));
+      const done = Boolean(body.done);
+      updateRecord(people.memberSheet, people.memberCol, row._row, { costsDoneAt: done ? new Date().toISOString() : "" });
+      log(done ? "Kosten vollständig" : "Kosten doch nicht vollständig", actor || name, String(person.name));
+      return jsonResponse({ success: true, done: done });
     }
 
     if (action === "addExpense" || action === "updateExpense") {

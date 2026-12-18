@@ -58,6 +58,7 @@ import {
   deleteExpense,
   deletePayment,
   savePaypalLink,
+  markCostsDone,
   settleUp,
   updateExpense,
   type Expense,
@@ -74,8 +75,10 @@ import {
   formatEuro,
   knownNames,
   linkableClaims,
+  hasCostsDone,
   linkFor,
   requestFor,
+  withCostsDone,
   withPaypalRequest,
   paypalUrl,
   paypalUser,
@@ -236,6 +239,12 @@ export function PackSplit({
     success: ({ reopen }) =>
       reopen ? "PackSplit ist wieder offen" : "Abgerechnet – jetzt nur noch ausgleichen",
   });
+  const costsDone = useListMutation(listId, {
+    mutationFn: ({ done, by }: { done: boolean; by: Actor }) =>
+      markCostsDone({ listId, name: by.actorName, done, ...by }),
+    patch: (d, { done, by }) => withCostsDone(d, by.actorName, done),
+    success: ({ done }) => (done ? "Danke! Deine Kosten sind alle drin" : "Alles klar, noch offen"),
+  });
 
   const submitExpense = (values: ExpenseSubmit) => {
     setExpenseOpen(false);
@@ -357,6 +366,7 @@ export function PackSplit({
           onOpenPayment={setPaymentInitial}
           onSaveLink={(link, mode) => saveLink.mutate({ link, by: actor, mode })}
           onSettle={() => setSettleConfirm(true)}
+          onCostsDone={(done) => costsDone.mutate({ done, by: actor })}
         />
       )}
 
@@ -546,6 +556,7 @@ function SettleTab({
   onOpenPayment,
   onSaveLink,
   onSettle,
+  onCostsDone,
 }: {
   data: ListData;
   name: string;
@@ -558,6 +569,7 @@ function SettleTab({
   onOpenPayment: (p: Partial<PaymentInput>) => void;
   onSaveLink: (link: string, mode: LinkMode) => void;
   onSettle: () => void;
+  onCostsDone: (done: boolean) => void;
 }) {
   const nothingYet = data.expenses.length === 0 && data.payments.length === 0;
   return (
@@ -616,6 +628,12 @@ function SettleTab({
                   {sameName(b.name, name) && (
                     <span className="font-normal text-muted-foreground"> (du)</span>
                   )}
+                  {!settled && hasCostsDone(data, b.name) && (
+                    <CheckCircle2
+                      className="ml-1.5 inline size-4 align-[-2px] text-brand"
+                      aria-label="hat alles eingetragen"
+                    />
+                  )}
                 </span>
                 <span
                   className={cn(
@@ -645,22 +663,108 @@ function SettleTab({
         />
       )}
 
-      {!settled && !nothingYet && (
-        <section className="mt-6 rounded-3xl border border-dashed border-input p-4">
-          <p className="font-semibold">Sind alle Ausgaben drin?</p>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Dann abrechnen: Ab da zählen nur noch die Ausgleichszahlungen.
-          </p>
-          <Button
-            variant="outline"
-            onClick={onSettle}
-            className="mt-3 h-12 w-full rounded-2xl text-base font-semibold shadow-none"
-          >
-            <Lock className="size-4" /> Alle Ausgaben sind drin
-          </Button>
-        </section>
+      {/* The admin only confirms for themselves when they take part in this list. */}
+      {!settled && name && (!isAdmin || knownNames(data, "").some((n) => sameName(n, name))) && (
+        <CostsDoneCard done={hasCostsDone(data, name)} onChange={onCostsDone} />
+      )}
+
+      {!settled && isAdmin && (
+        <SettleCard people={knownNames(data, "")} data={data} onSettle={onSettle} />
       )}
     </>
+  );
+}
+
+/** Each guest says for themselves that all their costs are in; settling is the admin's. */
+function CostsDoneCard({ done, onChange }: { done: boolean; onChange: (done: boolean) => void }) {
+  return done ? (
+    <section
+      role="status"
+      className="mt-6 flex min-w-0 items-start gap-3 rounded-3xl border border-done bg-done p-4 text-done-foreground"
+    >
+      <CheckCircle2 className="mt-0.5 size-5 shrink-0" />
+      <div className="min-w-0">
+        <p className="font-semibold">Deine Kosten sind alle drin</p>
+        <p className="text-sm">Abgerechnet wird, sobald der Admin es freigibt.</p>
+        <button
+          type="button"
+          onClick={() => onChange(false)}
+          className="mt-1 h-10 rounded-xl text-sm font-semibold underline-offset-4 hover:underline"
+        >
+          Doch noch was vergessen?
+        </button>
+      </div>
+    </section>
+  ) : (
+    <section className="mt-6 rounded-3xl border border-dashed border-input p-4">
+      <p className="font-semibold">Hast du alles eingetragen?</p>
+      <p className="mt-0.5 text-sm text-muted-foreground">
+        Sag Bescheid, wenn alle deine Ausgaben drin sind. Abgerechnet wird dann vom Admin.
+      </p>
+      <Button
+        variant="outline"
+        onClick={() => onChange(true)}
+        className="mt-3 h-12 w-full rounded-2xl text-base font-semibold shadow-none"
+      >
+        <CheckCircle2 className="size-4" /> Meine Kosten sind alle drin
+      </Button>
+    </section>
+  );
+}
+
+/** Admin: who has confirmed, and the button that closes PackSplit for new expenses. */
+function SettleCard({
+  people,
+  data,
+  onSettle,
+}: {
+  people: string[];
+  data: ListData;
+  onSettle: () => void;
+}) {
+  const done = people.filter((p) => hasCostsDone(data, p));
+  const all = people.length > 0 && done.length === people.length;
+  return (
+    <section className="mt-6 rounded-3xl bg-card p-4 shadow-card">
+      <p className="flex items-center gap-2 font-semibold">
+        <Lock className="size-4" /> Abrechnen
+      </p>
+      <p className="mt-0.5 text-sm text-muted-foreground">
+        {people.length === 0
+          ? "Noch niemand dabei."
+          : `${done.length} von ${people.length} haben gemeldet, dass ihre Kosten drin sind.`}
+      </p>
+      {people.length > 0 && (
+        <ul className="mt-2 flex flex-wrap gap-1.5">
+          {people.map((p) => {
+            const ok = hasCostsDone(data, p);
+            return (
+              <li
+                key={p}
+                className={cn(
+                  "inline-flex h-8 max-w-full items-center gap-1 rounded-full px-3 text-sm font-semibold",
+                  ok ? "bg-done text-done-foreground" : "bg-secondary text-muted-foreground",
+                )}
+              >
+                {ok && <CheckCircle2 className="size-3.5 shrink-0" />}
+                <span className="truncate">{p}</span>
+                <span className="sr-only">{ok ? "– alles drin" : "– noch offen"}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <Button
+        variant={all ? "default" : "outline"}
+        onClick={onSettle}
+        className={cn(
+          "mt-3 h-12 w-full rounded-2xl text-base font-semibold",
+          !all && "shadow-none",
+        )}
+      >
+        <Lock className="size-4" /> {all ? "Jetzt abrechnen" : "Trotzdem abrechnen"}
+      </Button>
+    </section>
   );
 }
 

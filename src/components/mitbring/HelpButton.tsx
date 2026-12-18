@@ -27,7 +27,7 @@ const SPLIT_STEPS = [
   },
   {
     title: "Abrechnen",
-    text: "Sind alle Ausgaben drin, tippt jemand auf „Alle Ausgaben sind drin“. Danach zählen nur noch die Ausgleichszahlungen, und du kannst die Übersicht für WhatsApp kopieren.",
+    text: "Hast du alle deine Ausgaben eingetragen, tippst du auf „Meine Kosten sind alle drin“. Sobald alle so weit sind, rechnet der Admin ab. Danach zählen nur noch die Ausgleichszahlungen, und du kannst die Übersicht für WhatsApp kopieren.",
   },
 ];
 
