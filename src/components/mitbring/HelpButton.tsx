@@ -11,16 +11,20 @@ import {
 
 const STEPS = [
   {
+    title: "Name speichern",
+    text: "Beim ersten Eintragen gibst du deinen Namen ein – dein Handy merkt ihn sich. Ändern kannst du ihn jederzeit unter „Meine“.",
+  },
+  {
     title: "Etwas mitbringen",
-    text: "Tippe bei einem Artikel auf „Ich bring’s mit“ und gib deinen Namen ein – dein Handy merkt ihn sich. Werden mehrere Stück gebraucht, wählst du, wie viele du übernimmst. Der Rest bleibt für andere offen.",
+    text: "Tippe bei einem Artikel auf „Ich bring’s mit“. Werden mehrere Stück gebraucht, wählst du, wie viele du übernimmst – der Rest bleibt für andere offen. Mit dem × trägst du dich wieder aus.",
   },
   {
     title: "Eigene Artikel",
     text: "Über „Artikel hinzufügen“ ergänzt du, was noch fehlt. Artikel, die du mit deinem Namen angelegt hast, kannst du später über Stift und Papierkorb ändern oder löschen.",
   },
   {
-    title: "Besorgt & Einkaufsliste",
-    text: "Setz den Haken an deinem Eintrag, sobald du ihn besorgt hast. Unter „Meine“ siehst du alles, was du mitbringst, und kopierst es als Einkaufsliste in deine Notizen.",
+    title: "Abhaken & Einkaufsliste",
+    text: "Unter „Meine“ siehst du alles, was du mitbringst. Dort hakst du ab, was du schon besorgt hast, und kopierst deine Einkaufsliste in Notizen oder WhatsApp – oder speicherst sie als .txt.",
   },
 ];
 

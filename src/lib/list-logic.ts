@@ -1,6 +1,62 @@
-import type { Item } from "./mitbring-api";
+import type { Claim, Item } from "./mitbring-api";
 
 export const NO_CATEGORY = "Sonstiges";
+
+// ---------------------------------------------------------------------------
+// Optimistic changes: the list shows an action at once, the next load from the
+// sheet confirms it. Items and claims made here carry a temporary id until then.
+
+const TEMP_PREFIX = "tmp-";
+let tempCounter = 0;
+export const tempId = () => `${TEMP_PREFIX}${Date.now().toString(36)}-${++tempCounter}`;
+/** True for an item or claim the sheet has not confirmed yet. */
+export const isTemp = (id: string) => id.startsWith(TEMP_PREFIX);
+
+const mapItem = (items: Item[], itemId: string, change: (item: Item) => Item) =>
+  items.map((i) => (i.itemId === itemId ? change(i) : i));
+
+export function withBought(items: Item[], itemId: string, claimId: string, bought: boolean) {
+  return mapItem(items, itemId, (i) => ({
+    ...i,
+    claims: i.claims.map((c) => (c.claimId === claimId ? { ...c, bought } : c)),
+  }));
+}
+
+export function withoutClaim(items: Item[], itemId: string, claimId: string) {
+  return mapItem(items, itemId, (i) => ({
+    ...i,
+    claims: i.claims.filter((c) => c.claimId !== claimId),
+  }));
+}
+
+export function withClaim(items: Item[], itemId: string, claim: Claim) {
+  return mapItem(items, itemId, (i) => ({ ...i, claims: [...i.claims, claim] }));
+}
+
+export function withoutItem(items: Item[], itemId: string) {
+  return items.filter((i) => i.itemId !== itemId);
+}
+
+export function withItemPatch(
+  items: Item[],
+  itemId: string,
+  patch: Partial<Pick<Item, "category" | "itemName" | "note" | "neededQty">>,
+) {
+  return mapItem(items, itemId, (i) => ({ ...i, ...patch }));
+}
+
+export function withItem(items: Item[], item: Item) {
+  return [...items, item];
+}
+
+/** The "besorgt" box is a control only in "Meine", and only on your own claims. */
+export function canToggleBought(
+  claim: Pick<Claim, "name" | "claimId">,
+  name: string,
+  inMine: boolean,
+) {
+  return inMine && !isTemp(claim.claimId) && sameName(claim.name, name);
+}
 
 export function claimedQty(item: Item): number {
   return item.claims.reduce((sum, c) => sum + c.qty, 0);

@@ -67,6 +67,9 @@ export function MyListBar({ name, count, onName, onCopy, onDownload }: Props) {
               Ändern
             </button>
           </div>
+          {count > 0 && (
+            <p className="mt-1 text-sm text-muted-foreground">Hak ab, was du schon besorgt hast.</p>
+          )}
           <div className="mt-2 flex min-w-0 flex-wrap gap-2">
             <Button
               disabled={count === 0}

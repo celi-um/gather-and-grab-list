@@ -3,6 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   actionLabel,
   canEditItem,
+  canToggleBought,
+  isTemp,
+  tempId,
+  withBought,
+  withClaim,
+  withItem,
+  withItemPatch,
+  withoutClaim,
+  withoutItem,
   filterLogs,
   formatDate,
   inviteText,
@@ -109,6 +118,38 @@ describe("Mitbringlisten-Regeln", () => {
   it("lässt die benötigte Menge nie unter 1 oder unter das Übernommene sinken", () => {
     expect(minNeededQty(item(5, [2, 2]))).toBe(4);
     expect(minNeededQty(item(3))).toBe(1);
+  });
+
+  it("zeigt Änderungen sofort, ohne die übrigen Artikel anzufassen", () => {
+    const a = { ...item(3, [1]), itemId: "a" };
+    const b = { ...item(1), itemId: "b" };
+    const items = [a, b];
+
+    expect(withBought(items, "a", "c0", true)[0]?.claims[0]?.bought).toBe(true);
+    expect(withBought(items, "a", "c0", true)[1]).toBe(b);
+    expect(withoutClaim(items, "a", "c0")[0]?.claims).toHaveLength(0);
+    expect(withoutItem(items, "a").map((i) => i.itemId)).toEqual(["b"]);
+    expect(withItemPatch(items, "b", { itemName: "Brezel", neededQty: 2 })[1]).toMatchObject({
+      itemName: "Brezel",
+      neededQty: 2,
+    });
+
+    const claim = { claimId: tempId(), name: "Justin", qty: 2, note: "", bought: false };
+    const [claimed] = withClaim(items, "a", claim);
+    expect(claimed && openQty(claimed)).toBe(0);
+    expect(isTemp(claim.claimId)).toBe(true);
+    expect(isTemp("c0")).toBe(false);
+    expect(withItem(items, { ...item(1), itemId: tempId() })).toHaveLength(3);
+    // The original list is never changed in place.
+    expect(a.claims).toHaveLength(1);
+  });
+
+  it("erlaubt den Besorgt-Haken nur unter „Meine“ an eigenen, gespeicherten Einträgen", () => {
+    const own = { claimId: "c1", name: "Natalie" };
+    expect(canToggleBought(own, "natalie", true)).toBe(true);
+    expect(canToggleBought(own, "natalie", false)).toBe(false);
+    expect(canToggleBought(own, "Justin", true)).toBe(false);
+    expect(canToggleBought({ ...own, claimId: tempId() }, "Natalie", true)).toBe(false);
   });
 
   it("benennt die Aktionen im Verlauf und durchsucht Name und Details", () => {

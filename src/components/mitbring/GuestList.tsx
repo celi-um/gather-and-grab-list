@@ -1,15 +1,25 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ArrowLeft, CalendarDays, Check, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  ArrowLeft,
+  CalendarDays,
+  Check,
+  CloudOff,
+  Loader2,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
-import { EditItemForm } from "@/components/mitbring/EditItemForm";
+import { EditItemForm, type ItemPatch } from "@/components/mitbring/EditItemForm";
 import { HelpButton } from "@/components/mitbring/HelpButton";
 import { MyListBar } from "@/components/mitbring/MyListBar";
 import { QtyStepper } from "@/components/mitbring/QtyStepper";
-import { errorText, fieldClass } from "@/components/mitbring/shared";
+import { fieldClass } from "@/components/mitbring/shared";
 import { ThemeToggle } from "@/components/mitbring/ThemeToggle";
+import { useList, useListMutation } from "@/components/mitbring/use-list";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   AlertDialog,
@@ -34,9 +44,11 @@ import { Label } from "@/components/ui/label";
 import { copyText, deliverTextFile } from "@/lib/clipboard";
 import {
   canEditItem,
+  canToggleBought,
   categories,
   categoryOf,
   formatDate,
+  isTemp,
   itemLabel,
   myClaims,
   openLabel,
@@ -45,6 +57,13 @@ import {
   sameName,
   selfClaimQty,
   shoppingList,
+  tempId,
+  withBought,
+  withClaim,
+  withItem,
+  withItemPatch,
+  withoutClaim,
+  withoutItem,
 } from "@/lib/list-logic";
 import {
   addItem,
@@ -54,23 +73,38 @@ import {
   fetchList,
   toggleBought,
   unclaimItem,
+  updateItem,
   type Claim,
   type Item,
-  type ListData,
 } from "@/lib/mitbring-api";
-import { ADMIN_KEY_STORAGE, NAME_STORAGE, readStored, writeStored } from "@/lib/storage";
+import {
+  ADMIN_KEY_STORAGE,
+  NAME_STORAGE,
+  listCategoryStorage,
+  listTabStorage,
+  readSession,
+  readStored,
+  writeSession,
+  writeStored,
+} from "@/lib/storage";
 import { cn } from "@/lib/utils";
 
 const SUGGESTED_CATEGORIES = ["Essen", "Getränke", "Zubehör"];
-type Filter = "all" | "open" | "mine";
+const FILTERS = ["all", "open", "mine"] as const;
+type Filter = (typeof FILTERS)[number];
+const isFilter = (v: string | null): v is Filter => FILTERS.includes(v as Filter);
+
+type NewItem = {
+  item: Item;
+  /** Set when the guest brings it themselves: claim this many under this name. */
+  claim: { name: string; qty: number } | null;
+};
 
 export function GuestList({ listId }: { listId: string }) {
-  const queryClient = useQueryClient();
-  const queryKey = ["list", listId];
   const [adminKey, setAdminKey] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
-  const [category, setCategory] = useState<string | null>(null);
+  const [filter, setFilterState] = useState<Filter>("all");
+  const [category, setCategoryState] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [claimTarget, setClaimTarget] = useState<Item | null>(null);
   const [editTarget, setEditTarget] = useState<Item | null>(null);
@@ -80,67 +114,106 @@ export function GuestList({ listId }: { listId: string }) {
   useEffect(() => {
     setAdminKey(readStored(ADMIN_KEY_STORAGE));
     setName(readStored(NAME_STORAGE) ?? "");
-  }, []);
+    // The tab and category picked before a reload, in this browser tab only.
+    const tab = readSession(listTabStorage(listId));
+    if (isFilter(tab)) setFilterState(tab);
+    setCategoryState(readSession(listCategoryStorage(listId)));
+  }, [listId]);
 
+  const setFilter = (next: Filter) => {
+    setFilterState(next);
+    writeSession(listTabStorage(listId), next);
+  };
+  const setCategory = (next: string | null) => {
+    setCategoryState(next);
+    writeSession(listCategoryStorage(listId), next);
+  };
   const saveName = (next: string) => {
     writeStored(NAME_STORAGE, next);
     setName(next);
   };
 
-  const query = useQuery({
-    queryKey,
-    queryFn: () => fetchList(listId),
-    refetchInterval: 8000,
-    retry: (count, error) => !(error instanceof ApiError) && count < 2,
-  });
-  const refresh = () => queryClient.invalidateQueries({ queryKey });
-  // Shows a change at once; the next refresh confirms it from the sheet.
-  const patchItems = (change: (items: Item[]) => Item[]) =>
-    queryClient.setQueryData<ListData>(queryKey, (old) =>
-      old ? { ...old, items: change(old.items) } : old,
-    );
+  const query = useList(listId);
 
-  const unclaim = useMutation({
-    mutationFn: unclaimItem,
-    onSuccess: async () => {
-      toast.success("Ausgetragen");
-      await refresh();
-    },
-    onError: (e) => toast.error(errorText(e)),
-  });
-  const remove = useMutation({
-    mutationFn: deleteItem,
-    onSuccess: async (_data, input) => {
-      patchItems((items) => items.filter((i) => i.itemId !== input.itemId));
-      toast.success("Artikel gelöscht");
-      await refresh();
-    },
-    onError: (e) => toast.error(errorText(e)),
-  });
-  const toggle = useMutation({
+  const toggle = useListMutation(listId, {
     mutationFn: toggleBought,
-    onMutate: async (input) => {
-      await queryClient.cancelQueries({ queryKey });
-      const previous = queryClient.getQueryData<ListData>(queryKey);
-      patchItems((items) =>
-        items.map((i) =>
-          i.itemId === input.itemId
-            ? {
-                ...i,
-                claims: i.claims.map((c) =>
-                  c.claimId === input.claimId ? { ...c, bought: input.bought } : c,
-                ),
-              }
-            : i,
-        ),
+    patch: (items, i) => withBought(items, i.itemId, i.claimId, i.bought),
+  });
+  const unclaim = useListMutation(listId, {
+    mutationFn: unclaimItem,
+    patch: (items, i) => withoutClaim(items, i.itemId, i.claimId),
+    success: () => "Ausgetragen",
+  });
+  const remove = useListMutation(listId, {
+    mutationFn: deleteItem,
+    patch: (items, i) => withoutItem(items, i.itemId),
+    success: () => "Artikel gelöscht",
+  });
+  const edit = useListMutation(listId, {
+    mutationFn: (i: {
+      itemId: string;
+      patch: ItemPatch;
+      actorName: string;
+      adminKey: string | null;
+    }) =>
+      updateItem({
+        listId,
+        itemId: i.itemId,
+        ...i.patch,
+        actorName: i.actorName,
+        ...(i.adminKey ? { adminKey: i.adminKey } : {}),
+      }),
+    patch: (items, i) => withItemPatch(items, i.itemId, i.patch),
+    success: () => "Artikel geändert",
+  });
+  const claim = useListMutation(listId, {
+    mutationFn: ({ claim: c, itemId }: { itemId: string; claim: Claim }) =>
+      claimItem({ listId, itemId, name: c.name, qty: c.qty, note: c.note, actorName: c.name }),
+    patch: (items, i) => withClaim(items, i.itemId, i.claim),
+    success: () => "Eingetragen – danke!",
+  });
+  const add = useListMutation(listId, {
+    mutationFn: async ({ item, claim: own }: NewItem) => {
+      let itemId = await addItem({
+        listId,
+        category: item.category,
+        itemName: item.itemName,
+        note: item.note,
+        neededQty: item.neededQty,
+        createdBy: item.createdBy,
+      });
+      if (!own) return "added" as const;
+      try {
+        if (!itemId) {
+          // The script sent no id: find the item we just created in the fresh list.
+          const fresh = await fetchList(listId);
+          itemId =
+            fresh.items.filter((i) => i.itemName === item.itemName && i.claims.length === 0).at(-1)
+              ?.itemId ?? "";
+        }
+        if (!itemId) return "claimFailed" as const;
+        await claimItem({
+          listId,
+          itemId,
+          name: own.name,
+          qty: own.qty,
+          note: "",
+          actorName: own.name,
+        });
+        return "claimed" as const;
+      } catch {
+        return "claimFailed" as const;
+      }
+    },
+    patch: (items, i) => withItem(items, i.item),
+    success: (_input, result) => {
+      if (result === "claimed") return "Hinzugefügt und für dich eingetragen";
+      if (result === "added") return "Artikel hinzugefügt";
+      toast.error(
+        "Artikel angelegt, aber das Eintragen hat nicht geklappt. Bitte trag dich in der Liste ein.",
       );
-      return { previous };
+      return null;
     },
-    onError: (e, _input, context) => {
-      if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
-      toast.error(errorText(e));
-    },
-    onSettled: () => refresh(),
   });
 
   const backLink = adminKey ? (
@@ -192,10 +265,11 @@ export function GuestList({ listId }: { listId: string }) {
   const allCategories = categories(items);
   const activeCategory = category && allCategories.includes(category) ? category : null;
   const mineCount = myClaims(items, name).length;
+  const inMine = filter === "mine";
   const visible = items.filter(
     (i) =>
       (filter !== "open" || openQty(i) > 0) &&
-      (filter !== "mine" || i.claims.some((c) => sameName(c.name, name))) &&
+      (!inMine || i.claims.some((c) => sameName(c.name, name))) &&
       (!activeCategory || categoryOf(i) === activeCategory),
   );
   const groups = allCategories
@@ -215,6 +289,7 @@ export function GuestList({ listId }: { listId: string }) {
   const downloadShoppingList = () => {
     const slug = (list.title || "PackIn").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
     void deliverTextFile(exportText, `Einkaufsliste-${slug || "PackIn"}.txt`);
+    toast.success("Einkaufsliste als .txt gespeichert");
   };
 
   const filters: { label: string; value: Filter; count?: number }[] = [
@@ -245,6 +320,18 @@ export function GuestList({ listId }: { listId: string }) {
           </p>
         )}
       </header>
+
+      {query.isError && (
+        <p
+          role="status"
+          className="mt-4 flex items-center gap-2 rounded-2xl bg-muted px-4 py-3 text-sm text-muted-foreground"
+        >
+          <CloudOff className="size-4 shrink-0" />
+          {query.error instanceof ApiError
+            ? "Die Liste konnte gerade nicht aktualisiert werden."
+            : "Keine Verbindung – du siehst den zuletzt geladenen Stand."}
+        </p>
+      )}
 
       <section className="mt-5 rounded-3xl bg-primary p-5 text-primary-foreground shadow-card">
         <div className="flex items-end justify-between gap-3">
@@ -296,7 +383,7 @@ export function GuestList({ listId }: { listId: string }) {
         ))}
       </div>
 
-      {filter === "mine" && (
+      {inMine && (
         <MyListBar
           name={name}
           count={mineCount}
@@ -331,7 +418,7 @@ export function GuestList({ listId }: { listId: string }) {
         <div className="mt-6 rounded-3xl border border-dashed border-input p-8 text-center text-muted-foreground">
           {items.length === 0
             ? "Noch nichts auf der Liste. Füge den ersten Artikel hinzu!"
-            : filter === "mine"
+            : inMine
               ? name
                 ? "Du hast noch nichts übernommen."
                 : "Trag oben deinen Namen ein, um deine Einträge zu sehen."
@@ -351,13 +438,14 @@ export function GuestList({ listId }: { listId: string }) {
                   key={item.itemId}
                   item={item}
                   canEdit={canEditItem(item, name, !!adminKey)}
+                  canToggle={(c) => canToggleBought(c, name, inMine)}
                   onClaim={() => setClaimTarget(item)}
-                  onUnclaim={(claim) => setUnclaimTarget({ item, claim })}
-                  onToggle={(claim, bought) =>
+                  onUnclaim={(c) => setUnclaimTarget({ item, claim: c })}
+                  onToggle={(c, bought) =>
                     toggle.mutate({
                       listId,
                       itemId: item.itemId,
-                      claimId: claim.claimId,
+                      claimId: c.claimId,
                       bought,
                       actorName: name,
                     })
@@ -387,13 +475,12 @@ export function GuestList({ listId }: { listId: string }) {
             <DrawerDescription>Was wird für die Feier noch gebraucht?</DrawerDescription>
           </DrawerHeader>
           <AddItemForm
-            listId={listId}
             existingCategories={allCategories}
             initialName={name}
             onName={saveName}
-            onDone={async () => {
+            onSubmit={(input) => {
               setAddOpen(false);
-              await refresh();
+              add.mutate(input);
             }}
           />
         </DrawerContent>
@@ -413,13 +500,13 @@ export function GuestList({ listId }: { listId: string }) {
               </DrawerHeader>
               <ClaimForm
                 key={claimTarget.itemId}
-                listId={listId}
                 item={claimTarget}
                 initialName={name}
                 onName={saveName}
-                onDone={async () => {
+                onSubmit={(c) => {
+                  const itemId = claimTarget.itemId;
                   setClaimTarget(null);
-                  await refresh();
+                  claim.mutate({ itemId, claim: c });
                 }}
               />
             </>
@@ -441,15 +528,11 @@ export function GuestList({ listId }: { listId: string }) {
               </DrawerHeader>
               <EditItemForm
                 key={editTarget.itemId}
-                listId={listId}
                 item={editTarget}
-                adminKey={adminKey}
-                actorName={name}
-                onDone={async (patch) => {
-                  const id = editTarget.itemId;
-                  patchItems((all) => all.map((i) => (i.itemId === id ? { ...i, ...patch } : i)));
+                onSubmit={(patch) => {
+                  const itemId = editTarget.itemId;
                   setEditTarget(null);
-                  await refresh();
+                  edit.mutate({ itemId, patch, actorName: name, adminKey });
                 }}
               />
             </>
@@ -521,6 +604,7 @@ export function GuestList({ listId }: { listId: string }) {
 function ItemCard({
   item,
   canEdit,
+  canToggle,
   onClaim,
   onUnclaim,
   onToggle,
@@ -529,6 +613,8 @@ function ItemCard({
 }: {
   item: Item;
   canEdit: boolean;
+  /** Whether this claim gets the "besorgt" checkbox (own claims in "Meine"). */
+  canToggle: (claim: Claim) => boolean;
   onClaim: () => void;
   onUnclaim: (claim: Claim) => void;
   onToggle: (claim: Claim, bought: boolean) => void;
@@ -536,13 +622,17 @@ function ItemCard({
   onDelete: () => void;
 }) {
   const done = openQty(item) === 0;
+  // Just added here and not saved yet: shown, but nothing can be done with it.
+  const saving = isTemp(item.itemId);
   const iconButton =
     "flex size-11 items-center justify-center rounded-xl text-muted-foreground transition-colors";
   return (
     <li
+      aria-busy={saving}
       className={cn(
-        "min-w-0 rounded-3xl border bg-card p-4 shadow-card",
+        "min-w-0 rounded-3xl border bg-card p-4 shadow-card transition-opacity",
         done ? "border-done" : "border-transparent",
+        saving && "opacity-60",
       )}
     >
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
@@ -556,7 +646,11 @@ function ItemCard({
               hinzugefügt von {item.createdBy}
             </p>
           )}
-          {done ? (
+          {saving ? (
+            <span className="mt-2 inline-flex h-8 items-center gap-1.5 text-sm text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" /> wird gespeichert …
+            </span>
+          ) : done ? (
             <span className="mt-2 inline-flex h-8 items-center gap-1 rounded-full bg-done px-3 text-sm font-semibold text-done-foreground">
               <Check className="size-4" /> Vergeben
             </span>
@@ -568,7 +662,7 @@ function ItemCard({
             )
           )}
         </div>
-        {canEdit && (
+        {canEdit && !saving && (
           <div className="-mt-1.5 -mr-1.5 flex shrink-0 items-center">
             <button
               type="button"
@@ -592,39 +686,64 @@ function ItemCard({
 
       {item.claims.length > 0 && (
         <ul className="mt-3 space-y-1.5">
-          {item.claims.map((claim) => (
-            <li
-              key={claim.claimId}
-              className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 rounded-2xl bg-muted py-1 pr-1 pl-1"
-            >
-              <label className="flex size-10 shrink-0 cursor-pointer items-center justify-center">
-                <Checkbox
-                  checked={claim.bought}
-                  onCheckedChange={(v) => onToggle(claim, v === true)}
-                  aria-label={`${claim.name}: ${item.itemName} besorgt`}
-                  className="size-6 rounded-md"
-                />
-              </label>
-              <p className="min-w-0 break-words">
-                <span className="font-semibold">{claim.name}</span>
-                <span className="text-muted-foreground"> · {claim.qty}x</span>
-                {claim.note && <span className="text-muted-foreground"> · {claim.note}</span>}
-                {claim.bought && <span className="text-muted-foreground"> · besorgt</span>}
-              </p>
-              <button
-                type="button"
-                onClick={() => onUnclaim(claim)}
-                aria-label={`${claim.name} austragen`}
-                className="flex size-10 shrink-0 items-center justify-center rounded-xl text-muted-foreground active:bg-card"
+          {item.claims.map((claim) => {
+            const pending = saving || isTemp(claim.claimId);
+            const toggleable = !pending && canToggle(claim);
+            return (
+              <li
+                key={claim.claimId}
+                className={cn(
+                  "grid min-h-12 items-center gap-1 rounded-2xl bg-muted py-1 pr-1",
+                  toggleable
+                    ? "grid-cols-[auto_minmax(0,1fr)_auto] pl-1"
+                    : "grid-cols-[minmax(0,1fr)_auto] pl-3",
+                  pending && "opacity-60",
+                )}
               >
-                <X className="size-4" />
-              </button>
-            </li>
-          ))}
+                {toggleable && (
+                  <label className="flex size-10 shrink-0 cursor-pointer items-center justify-center">
+                    <Checkbox
+                      checked={claim.bought}
+                      onCheckedChange={(v) => onToggle(claim, v === true)}
+                      aria-label={`${item.itemName} besorgt`}
+                      className="size-6 rounded-md"
+                    />
+                  </label>
+                )}
+                <p className="min-w-0 break-words">
+                  <span className="font-semibold">{claim.name}</span>
+                  <span className="text-muted-foreground"> · {claim.qty}x</span>
+                  {claim.note && <span className="text-muted-foreground"> · {claim.note}</span>}
+                  {claim.bought &&
+                    (toggleable ? (
+                      <span className="text-muted-foreground"> · besorgt</span>
+                    ) : (
+                      <span className="ml-1.5 inline-flex h-6 items-center gap-1 rounded-full bg-done px-2 align-middle text-xs font-semibold text-done-foreground">
+                        <Check className="size-3.5" /> besorgt
+                      </span>
+                    ))}
+                </p>
+                {pending ? (
+                  <span className="flex size-10 items-center justify-center text-muted-foreground">
+                    <Loader2 className="size-4 animate-spin" aria-label="wird gespeichert" />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onUnclaim(claim)}
+                    aria-label={`${claim.name} austragen`}
+                    className="flex size-10 shrink-0 items-center justify-center rounded-xl text-muted-foreground active:bg-card"
+                  >
+                    <X className="size-4" />
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
 
-      {!done && (
+      {!done && !saving && (
         <Button
           variant="secondary"
           className="mt-3 h-12 w-full rounded-2xl bg-accent text-base font-semibold text-accent-foreground shadow-none hover:bg-accent/80"
@@ -638,44 +757,32 @@ function ItemCard({
 }
 
 function ClaimForm({
-  listId,
   item,
   initialName,
   onName,
-  onDone,
+  onSubmit,
 }: {
-  listId: string;
   item: Item;
   initialName: string;
   onName: (name: string) => void;
-  onDone: () => Promise<void>;
+  onSubmit: (claim: Claim) => void;
 }) {
   const open = Math.max(1, openQty(item));
   const [name, setName] = useState(initialName);
   const [note, setNote] = useState("");
   const [qty, setQty] = useState(1);
 
-  const mutation = useMutation({
-    mutationFn: claimItem,
-    onSuccess: async () => {
-      toast.success("Eingetragen – danke!");
-      await onDone();
-    },
-    onError: (e) => toast.error(errorText(e)),
-  });
-
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
     onName(trimmed);
-    mutation.mutate({
-      listId,
-      itemId: item.itemId,
+    onSubmit({
+      claimId: tempId(),
       name: trimmed,
       qty: Math.min(qty, open),
       note: note.trim(),
-      actorName: trimmed,
+      bought: false,
     });
   };
 
@@ -715,27 +822,25 @@ function ClaimForm({
       </div>
       <Button
         type="submit"
-        disabled={mutation.isPending || !name.trim()}
+        disabled={!name.trim()}
         className="h-14 w-full rounded-2xl text-base font-semibold"
       >
-        {mutation.isPending && <Loader2 className="size-5 animate-spin" />} Eintragen
+        Eintragen
       </Button>
     </form>
   );
 }
 
 function AddItemForm({
-  listId,
   existingCategories,
   initialName,
   onName,
-  onDone,
+  onSubmit,
 }: {
-  listId: string;
   existingCategories: string[];
   initialName: string;
   onName: (name: string) => void;
-  onDone: () => Promise<void>;
+  onSubmit: (input: NewItem) => void;
 }) {
   const [itemName, setItemName] = useState("");
   const [category, setCategory] = useState("");
@@ -751,45 +856,6 @@ function AddItemForm({
     ...new Set([...SUGGESTED_CATEGORIES, ...existingCategories.filter((c) => c !== "Sonstiges")]),
   ];
 
-  const mutation = useMutation({
-    mutationFn: async (input: Parameters<typeof addItem>[0] & { claimName: string | null }) => {
-      const { claimName, ...item } = input;
-      let itemId = await addItem(item);
-      if (!claimName) return "added" as const;
-      try {
-        if (!itemId) {
-          // The script sent no id: find the item we just created in the fresh list.
-          const fresh = await fetchList(listId);
-          itemId =
-            fresh.items.filter((i) => i.itemName === item.itemName && i.claims.length === 0).at(-1)
-              ?.itemId ?? "";
-        }
-        if (!itemId) return "claimFailed" as const;
-        await claimItem({
-          listId,
-          itemId,
-          name: claimName,
-          qty: ownQty,
-          note: "",
-          actorName: claimName,
-        });
-        return "claimed" as const;
-      } catch {
-        return "claimFailed" as const;
-      }
-    },
-    onSuccess: async (result) => {
-      if (result === "claimed") toast.success("Hinzugefügt und für dich eingetragen");
-      else if (result === "added") toast.success("Artikel hinzugefügt");
-      else
-        toast.error(
-          "Artikel angelegt, aber das Eintragen hat nicht geklappt. Bitte trag dich in der Liste ein.",
-        );
-      await onDone();
-    },
-    onError: (e) => toast.error(errorText(e)),
-  });
-
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const trimmed = itemName.trim();
@@ -797,14 +863,19 @@ function AddItemForm({
     const claimName = bringSelf ? createdBy : null;
     if (!trimmed || claimName === "") return;
     if (createdBy) onName(createdBy);
-    mutation.mutate({
-      listId,
-      itemName: trimmed,
-      category: category.trim(),
-      note: note.trim(),
-      neededQty,
-      createdBy,
-      claimName,
+    onSubmit({
+      item: {
+        itemId: tempId(),
+        itemName: trimmed,
+        category: category.trim(),
+        note: note.trim(),
+        neededQty,
+        createdBy,
+        claims: claimName
+          ? [{ claimId: tempId(), name: claimName, qty: ownQty, note: "", bought: false }]
+          : [],
+      },
+      claim: claimName ? { name: claimName, qty: ownQty } : null,
     });
   };
 
@@ -913,10 +984,10 @@ function AddItemForm({
       {!bringSelf && !initialName && nameField}
       <Button
         type="submit"
-        disabled={mutation.isPending || !itemName.trim() || (bringSelf && !selfName.trim())}
+        disabled={!itemName.trim() || (bringSelf && !selfName.trim())}
         className="h-14 w-full rounded-2xl text-base font-semibold"
       >
-        {mutation.isPending && <Loader2 className="size-5 animate-spin" />} Hinzufügen
+        Hinzufügen
       </Button>
     </form>
   );

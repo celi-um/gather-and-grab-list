@@ -26,8 +26,22 @@ import {
 import { ActivityLog } from "@/components/mitbring/ActivityLog";
 import { fieldClass } from "@/components/mitbring/shared";
 import { ThemeToggle } from "@/components/mitbring/ThemeToggle";
-import { ADMIN_KEY_STORAGE, NAME_STORAGE, readStored, writeStored } from "@/lib/storage";
+import {
+  ADMIN_KEY_STORAGE,
+  ADMIN_LISTS_CACHE,
+  ADMIN_TAB_STORAGE,
+  NAME_STORAGE,
+  clearCache,
+  readCache,
+  readSession,
+  readStored,
+  writeCache,
+  writeSession,
+  writeStored,
+} from "@/lib/storage";
 import { cn } from "@/lib/utils";
+
+type AdminTab = "lists" | "log";
 
 export function AdminHome() {
   // undefined: storage not read yet; null: signed out.
@@ -40,6 +54,8 @@ export function AdminHome() {
 
   const signOut = (message: string | null) => {
     writeStored(ADMIN_KEY_STORAGE, null);
+    // The list titles stay on this device only while signed in.
+    clearCache(ADMIN_LISTS_CACHE);
     setAdminKey(null);
     setLoginError(message);
   };
@@ -134,11 +150,32 @@ function Overview({
 }) {
   const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
-  const [tab, setTab] = useState<"lists" | "log">("lists");
+  const [tab, setTabState] = useState<AdminTab>("lists");
   const queryKey = ["adminLists", adminKey];
+
+  useEffect(() => {
+    // The tab picked before a reload, in this browser tab only.
+    const stored = readSession(ADMIN_TAB_STORAGE);
+    if (stored === "lists" || stored === "log") setTabState(stored);
+    // Stale-while-revalidate: the lists from the last visit show at once.
+    const key = ["adminLists", adminKey];
+    if (queryClient.getQueryData(key)) return;
+    const cached = readCache<ListInfo[]>(ADMIN_LISTS_CACHE);
+    if (cached) queryClient.setQueryData(key, cached.data, { updatedAt: cached.savedAt });
+  }, [adminKey, queryClient]);
+
+  const setTab = (next: AdminTab) => {
+    setTabState(next);
+    writeSession(ADMIN_TAB_STORAGE, next);
+  };
+
   const query = useQuery({
     queryKey,
-    queryFn: () => fetchAdminLists(adminKey),
+    queryFn: async () => {
+      const lists = await fetchAdminLists(adminKey);
+      writeCache(ADMIN_LISTS_CACHE, lists);
+      return lists;
+    },
     retry: (count, error) => !(error instanceof ApiError) && count < 2,
   });
 

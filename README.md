@@ -2,13 +2,11 @@
 
 Erstelle eine moderne, mobilfreundliche Web-App auf Deutsch für gemeinsame Mitbringlisten ohne Login für Gäste, aber mit einem geschützten Admin-Bereich zum Erstellen und Verwalten mehrerer getrennter Listen.
 
-
-
 1. Datenbank-Anbindung (Google Apps Script API):
 
 Nutze ausschließlich diese Web-App-URL als Backend: https://script.google.com/macros/s/AKfycbwXwyvso6TiTAhD5qz4Rf0DPDF1mZWgHAD5u2PssCUoeO_ZXS4BimCazj93U1AosbFD/exec
 
-Das Admin-Passwort lautet: ListenmitbringenCeli
+Das Admin-Passwort steht nur im Apps Script (PropertiesService) und wird dort von `verifyAdmin` geprüft – nie im Repository.
 
 - Wichtig für Google Apps Script: Sende alle POST-Requests mit Content-Type: text/plain;charset=utf-8 (JSON als String im Body) und folge Redirects, damit keine CORS-Fehler auftreten.
 
@@ -25,8 +23,6 @@ Das Admin-Passwort lautet: ListenmitbringenCeli
 - Eintrag wieder austragen (POST): Body {"action":"unclaimItem","listId":"...","itemId":"...","claimId":"..."}.
 
 - Artikel komplett löschen (POST): Body {"action":"deleteItem","adminKey":"...","listId":"...","itemId":"..."}.
-
-
 
 2. Rollen & Ansichten:
 
@@ -50,29 +46,24 @@ Das Admin-Passwort lautet: ListenmitbringenCeli
 
   - Wenn der Admin eine Liste öffnet (und das Admin-Passwort im localStorage gespeichert ist), erscheint bei jedem Artikel zusätzlich ein kleines Papierkorb-Icon, um Artikel bei Bedarf komplett zu löschen.
 
-
-
 3. Design:
 
 - Sauberes, freundliches Kartendesign, perfekt für iOS- und Android-Smartphones mit großen Tippflächen.
 
-This project was built with [Lovable](https://lovable.dev).
+## Entwicklung
 
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/6236a511-fe4d-4cd6-a538-9a9fe57edea8).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+Voraussetzung: [Bun](https://bun.sh) (wie im Deploy) oder Node.js mit npm.
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
-npm run dev
+bun install
+bun run dev      # lokaler Dev-Server
+bun run test     # Tests
+bun run lint     # ESLint + Prettier
+bun run build    # Produktions-Build nach .output/
 ```
+
+## Deploy
+
+Jeder Push auf `main` baut die App per GitHub Actions (`.github/workflows/deploy.yml`) und
+deployt sie mit `wrangler` auf den Cloudflare Worker `packin`. Benötigte Repository-Secrets:
+`CLOUDFLARE_API_TOKEN` und `CLOUDFLARE_ACCOUNT_ID`.
