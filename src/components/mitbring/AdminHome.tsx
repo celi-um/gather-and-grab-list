@@ -1,6 +1,16 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CalendarDays, Copy, ExternalLink, Loader2, Lock, LogOut, Plus } from "lucide-react";
+import {
+  CalendarDays,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  LogOut,
+  Plus,
+} from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
@@ -90,6 +100,7 @@ export function AdminHome() {
 
 function Login({ error, onSuccess }: { error: string | null; onSuccess: (key: string) => void }) {
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   // The script checks the password; the app never knows the right one.
   const login = useMutation({
     mutationFn: (key: string) => verifyAdmin(key),
@@ -123,15 +134,29 @@ function Login({ error, onSuccess }: { error: string | null; onSuccess: (key: st
         <form onSubmit={submit} className="mt-6 space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor="admin-password">Admin-Passwort</Label>
-            <Input
-              id="admin-password"
-              type="password"
-              className={fieldClass}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              required
-            />
+            <div className="relative">
+              <Input
+                id="admin-password"
+                type={showPassword ? "text" : "password"}
+                className={cn(fieldClass, "pr-12")}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? "Passwort verbergen" : "Passwort anzeigen"}
+                aria-pressed={showPassword}
+                className="absolute inset-y-0 right-0 flex w-12 items-center justify-center rounded-r-xl text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {showPassword ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
+              </button>
+            </div>
           </div>
           {message && (
             <p role="alert" className="text-sm font-medium text-destructive">
