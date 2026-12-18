@@ -9,11 +9,30 @@ import {
   DrawerTitle,
 } from "@/components/ui/drawer";
 
-const STEPS = [
+import type { ListMode } from "@/lib/mitbring-api";
+
+const NAME_STEP = {
+  title: "Name speichern",
+  text: "Beim ersten Eintragen gibst du deinen Namen ein – dein Handy merkt ihn sich. Ändern kannst du ihn jederzeit unter „Meine“.",
+};
+
+const SPLIT_STEPS = [
   {
-    title: "Name speichern",
-    text: "Beim ersten Eintragen gibst du deinen Namen ein – dein Handy merkt ihn sich. Ändern kannst du ihn jederzeit unter „Meine“.",
+    title: "Ausgaben eintragen",
+    text: "In PackSplit trägst du ein, was du bezahlt hast und für wen: gleichmäßig, mit exakten Beträgen oder nach Anteilen (z. B. 2 für ein Paar). Hakst du unter „Meine“ etwas als besorgt ab, kannst du die Kosten gleich mit eintragen.",
   },
+  {
+    title: "Ausgleichen",
+    text: "Unter „Ausgleich“ steht, wer wem wie viel zahlt – mit so wenigen Überweisungen wie möglich. Mit deinem PayPal.me-Link können dir andere direkt den richtigen Betrag schicken. Bezahltes trägst du als Zahlung ein.",
+  },
+  {
+    title: "Abrechnen",
+    text: "Sind alle Ausgaben drin, tippt jemand auf „Alle Ausgaben sind drin“. Danach zählen nur noch die Ausgleichszahlungen, und du kannst die Übersicht für WhatsApp kopieren.",
+  },
+];
+
+const STEPS = [
+  NAME_STEP,
   {
     title: "Etwas mitbringen",
     text: "Tippe bei einem Artikel auf „Ich bring’s mit“. Werden mehrere Stück gebraucht, wählst du, wie viele du übernimmst – der Rest bleibt für andere offen. Mit dem × trägst du dich wieder aus.",
@@ -28,8 +47,14 @@ const STEPS = [
   },
 ];
 
-export function HelpButton() {
+export function HelpButton({ mode = "potluck" }: { mode?: ListMode }) {
   const [open, setOpen] = useState(false);
+  const steps =
+    mode === "splitwise"
+      ? [NAME_STEP, ...SPLIT_STEPS]
+      : mode === "both"
+        ? [...STEPS, ...SPLIT_STEPS]
+        : STEPS;
   return (
     <>
       <button
@@ -47,7 +72,7 @@ export function HelpButton() {
             <DrawerDescription>Kurz erklärt – ganz ohne Anmeldung.</DrawerDescription>
           </DrawerHeader>
           <ol className="space-y-3 overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
-            {STEPS.map((step, n) => (
+            {steps.map((step, n) => (
               <li
                 key={step.title}
                 className="grid grid-cols-[auto_minmax(0,1fr)] gap-3 rounded-2xl bg-muted p-3"

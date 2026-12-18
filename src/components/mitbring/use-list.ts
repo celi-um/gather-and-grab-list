@@ -4,6 +4,11 @@ import { toast } from "sonner";
 
 import { errorText } from "@/components/mitbring/shared";
 import { ApiError, fetchList, type Item, type ListData } from "@/lib/mitbring-api";
+
+/** A patch that only touches the items of the list. */
+export const onItems =
+  <T>(patch: (items: Item[], input: T) => Item[]) =>
+  (data: ListData, input: T): ListData => ({ ...data, items: patch(data.items, input) });
 import { listCacheKey, readCache, writeCache } from "@/lib/storage";
 
 export const listQueryKey = (listId: string) => ["list", listId] as const;
@@ -51,7 +56,7 @@ export function useListMutation<T>(
   listId: string,
   options: {
     mutationFn: (input: T) => Promise<unknown>;
-    patch: (items: Item[], input: T) => Item[];
+    patch: (data: ListData, input: T) => ListData;
     success?: (input: T, result: unknown) => string | null;
   },
 ) {
@@ -66,7 +71,7 @@ export function useListMutation<T>(
       await queryClient.cancelQueries({ queryKey });
       const previous = queryClient.getQueryData<ListData>(queryKey);
       queryClient.setQueryData<ListData>(queryKey, (old) =>
-        old ? { ...old, items: options.patch(old.items, input) } : old,
+        old ? options.patch(old, input) : old,
       );
       return { previous };
     },

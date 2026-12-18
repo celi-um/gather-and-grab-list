@@ -13,8 +13,55 @@ export type Item = {
   createdBy: string;
   claims: Claim[];
 };
-export type ListInfo = { listId: string; title: string; date: string };
-export type ListData = { list: ListInfo; items: Item[] };
+export type ListMode = "both" | "potluck" | "splitwise";
+export type FinanceStatus = "open" | "settled";
+export type ListInfo = {
+  listId: string;
+  title: string;
+  date: string;
+  mode: ListMode;
+  financeStatus: FinanceStatus;
+  settledAt: string;
+};
+
+export type SplitType = "equal" | "exact" | "shares";
+/** One person's part of an expense, in cents; shares only for "shares". */
+export type Split = { name: string; amountCents: number; shares?: number };
+export type Expense = {
+  expenseId: string;
+  title: string;
+  amountCents: number;
+  paidBy: string;
+  splitType: SplitType;
+  splits: Split[];
+  /** "2026-12-31" */
+  date: string;
+  note: string;
+  linkedItemId: string;
+  linkedClaimId: string;
+  createdBy: string;
+  createdAt: string;
+};
+export type PaymentMethod = "PayPal" | "Bar" | "Überweisung" | "Sonstiges";
+export type Payment = {
+  paymentId: string;
+  fromName: string;
+  toName: string;
+  amountCents: number;
+  method: PaymentMethod;
+  paidAt: string;
+  note: string;
+  createdBy: string;
+  createdAt: string;
+};
+export type PaypalLink = { name: string; paypalLink: string };
+export type ListData = {
+  list: ListInfo;
+  items: Item[];
+  expenses: Expense[];
+  payments: Payment[];
+  paypalLinks: PaypalLink[];
+};
 export type LogEntry = {
   timestamp: string;
   listId: string;
@@ -76,8 +123,59 @@ async function post(body: Record<string, unknown>) {
   return parse(res);
 }
 
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T): T =>
+  allowed.includes(v as T) ? (v as T) : fallback;
+/** Whole cents, never negative. */
+const cents = (v: unknown): number => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
 function toListInfo(raw: Record<string, unknown>): ListInfo {
-  return { listId: str(raw["listId"]), title: str(raw["title"]), date: str(raw["date"]) };
+  return {
+    listId: str(raw["listId"]),
+    title: str(raw["title"]),
+    date: str(raw["date"]),
+    // Lists from before PackSplit have no mode: they get both.
+    mode: oneOf(raw["mode"], ["both", "potluck", "splitwise"] as const, "both"),
+    financeStatus: raw["financeStatus"] === "settled" ? "settled" : "open",
+    settledAt: str(raw["settledAt"]),
+  };
+}
+
+function toExpense(e: Record<string, unknown>): Expense {
+  return {
+    expenseId: str(e["expenseId"]),
+    title: str(e["title"]),
+    amountCents: cents(e["amountCents"]),
+    paidBy: str(e["paidBy"]).trim(),
+    splitType: oneOf(e["splitType"], ["equal", "exact", "shares"] as const, "equal"),
+    splits: arr(e["splits"]).map((s) => ({
+      name: str(s["name"]).trim(),
+      amountCents: cents(s["amountCents"]),
+      ...(s["shares"] !== undefined ? { shares: Number(s["shares"]) || 0 } : {}),
+    })),
+    date: str(e["date"]),
+    note: str(e["note"]),
+    linkedItemId: str(e["linkedItemId"]),
+    linkedClaimId: str(e["linkedClaimId"]),
+    createdBy: str(e["createdBy"]).trim(),
+    createdAt: str(e["createdAt"]),
+  };
+}
+
+function toPayment(p: Record<string, unknown>): Payment {
+  return {
+    paymentId: str(p["paymentId"]),
+    fromName: str(p["fromName"]).trim(),
+    toName: str(p["toName"]).trim(),
+    amountCents: cents(p["amountCents"]),
+    method: oneOf(p["method"], ["PayPal", "Bar", "Überweisung", "Sonstiges"] as const, "Sonstiges"),
+    paidAt: str(p["paidAt"]),
+    note: str(p["note"]),
+    createdBy: str(p["createdBy"]).trim(),
+    createdAt: str(p["createdAt"]),
+  };
 }
 
 export async function fetchList(listId: string): Promise<ListData> {
@@ -85,6 +183,11 @@ export async function fetchList(listId: string): Promise<ListData> {
   const list = (data["list"] ?? {}) as Record<string, unknown>;
   return {
     list: toListInfo(list),
+    expenses: arr(data["expenses"]).map(toExpense),
+    payments: arr(data["payments"]).map(toPayment),
+    paypalLinks: arr(data["paypalLinks"])
+      .map((l) => ({ name: str(l["name"]).trim(), paypalLink: str(l["paypalLink"]) }))
+      .filter((l) => l.name && l.paypalLink),
     items: arr(data["items"]).map((it) => ({
       itemId: str(it["itemId"]),
       category: str(it["category"]).trim(),
@@ -134,9 +237,85 @@ export async function fetchActivityLog(adminKey: string, listId: string): Promis
     .sort((a, b) => time(b) - time(a));
 }
 
-export async function createList(adminKey: string, title: string, date: string, actorName: string) {
-  const data = await post({ action: "createList", adminKey, title, date, actorName });
+export async function createList(input: {
+  adminKey: string;
+  title: string;
+  date: string;
+  mode: ListMode;
+  actorName: string;
+}) {
+  const data = await post({ action: "createList", ...input });
   return str(data["listId"]);
+}
+
+export function updateListMode(input: {
+  adminKey: string;
+  listId: string;
+  mode: ListMode;
+  actorName: string;
+}) {
+  return post({ action: "updateListMode", ...input });
+}
+
+/** Admin only: change who brings how many (a guest without the app, a typo). */
+export function updateClaim(input: {
+  adminKey: string;
+  listId: string;
+  itemId: string;
+  claimId: string;
+  name: string;
+  qty: number;
+  note: string;
+  actorName: string;
+}) {
+  return post({ action: "updateClaim", ...input });
+}
+
+/** adminKey is sent only by a signed-in admin; guests are checked by actorName. */
+type Actor = { actorName: string; adminKey?: string };
+
+export type ExpenseInput = Pick<
+  Expense,
+  "title" | "amountCents" | "paidBy" | "splitType" | "splits" | "date" | "note"
+>;
+
+export function addExpense(
+  input: ExpenseInput & Actor & { listId: string; linkedItemId: string; linkedClaimId: string },
+) {
+  return post({ action: "addExpense", ...input });
+}
+
+export function updateExpense(input: ExpenseInput & Actor & { listId: string; expenseId: string }) {
+  return post({ action: "updateExpense", ...input });
+}
+
+export function deleteExpense(input: Actor & { listId: string; expenseId: string }) {
+  return post({ action: "deleteExpense", ...input });
+}
+
+export type PaymentInput = Pick<
+  Payment,
+  "fromName" | "toName" | "amountCents" | "method" | "paidAt" | "note"
+>;
+
+export function addPayment(input: PaymentInput & Actor & { listId: string }) {
+  return post({ action: "addPayment", ...input });
+}
+
+export function deletePayment(input: Actor & { listId: string; paymentId: string }) {
+  return post({ action: "deletePayment", ...input });
+}
+
+/** An empty link removes it. The script only lets guests save their own. */
+export function savePaypalLink(
+  input: Actor & { listId: string; name: string; paypalLink: string },
+) {
+  return post({ action: "savePaypalLink", ...input });
+}
+
+/** "All expenses are in"; reopen (admin only) makes PackSplit editable again. */
+export function settleUp(input: Actor & { listId: string; reopen: boolean }) {
+  return post({ action: "settleUp", ...input });
 }
 
 export function addItem(input: {

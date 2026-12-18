@@ -20,11 +20,15 @@ import {
   ApiError,
   createList,
   fetchAdminLists,
+  updateListMode,
   verifyAdmin,
   type ListInfo,
+  type ListMode,
 } from "@/lib/mitbring-api";
+import { MODE_LABELS } from "@/lib/split-logic";
 import { ActivityLog } from "@/components/mitbring/ActivityLog";
-import { fieldClass } from "@/components/mitbring/shared";
+import { Segmented } from "@/components/mitbring/fields";
+import { errorText, fieldClass } from "@/components/mitbring/shared";
 import { ThemeToggle } from "@/components/mitbring/ThemeToggle";
 import {
   ADMIN_KEY_STORAGE,
@@ -42,6 +46,12 @@ import {
 import { cn } from "@/lib/utils";
 
 type AdminTab = "lists" | "log";
+
+const MODE_OPTIONS = [
+  { value: "both", label: "Beides" },
+  { value: "potluck", label: "Liste" },
+  { value: "splitwise", label: "PackSplit" },
+] as const;
 
 export function AdminHome() {
   // undefined: storage not read yet; null: signed out.
@@ -185,6 +195,26 @@ function Overview({
     if (rejected) onSignOut("Das gespeicherte Passwort stimmt nicht mehr. Bitte gib es neu ein.");
   }, [rejected, onSignOut]);
 
+  // Shown at once; on error the list goes back and the reload puts it right.
+  const changeMode = useMutation({
+    mutationFn: (input: { listId: string; mode: ListMode }) =>
+      updateListMode({ adminKey, ...input, actorName: readStored(NAME_STORAGE) ?? "" }),
+    onMutate: async ({ listId, mode }) => {
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<ListInfo[]>(queryKey);
+      queryClient.setQueryData<ListInfo[]>(queryKey, (old) =>
+        old?.map((l) => (l.listId === listId ? { ...l, mode } : l)),
+      );
+      return { previous };
+    },
+    onError: (e, _input, context) => {
+      if (context?.previous) queryClient.setQueryData(queryKey, context.previous);
+      toast.error(errorText(e));
+    },
+    onSuccess: (_data, { mode }) => toast.success(`Modus: ${MODE_LABELS[mode]}`),
+    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+  });
+
   const copyInvite = async (list: ListInfo) => {
     const url = `${window.location.origin}/?list=${encodeURIComponent(list.listId)}`;
     const ok = await copyText(inviteText(list.title, list.date, url));
@@ -242,6 +272,7 @@ function Overview({
           rejected={rejected}
           onCreate={() => setCreateOpen(true)}
           onCopy={copyInvite}
+          onMode={(listId, mode) => changeMode.mutate({ listId, mode })}
         />
       )}
 
@@ -269,11 +300,13 @@ function ListsTab({
   rejected,
   onCreate,
   onCopy,
+  onMode,
 }: {
   query: UseQueryResult<ListInfo[]>;
   rejected: boolean;
   onCreate: () => void;
   onCopy: (list: ListInfo) => void;
+  onMode: (listId: string, mode: ListMode) => void;
 }) {
   return (
     <>
@@ -298,12 +331,28 @@ function ListsTab({
                   <h2 className="font-display text-2xl leading-snug font-bold break-words">
                     {list.title || "Ohne Titel"}
                   </h2>
-                  {date && (
-                    <p className="mt-1 flex items-center gap-1.5 text-muted-foreground">
-                      <CalendarDays className="size-4" /> {date}
+                  {(date || list.financeStatus === "settled") && (
+                    <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
+                      {date && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <CalendarDays className="size-4" /> {date}
+                        </span>
+                      )}
+                      {list.financeStatus === "settled" && list.mode !== "potluck" && (
+                        <span className="inline-flex h-6 items-center rounded-full bg-done px-2 text-xs font-semibold text-done-foreground">
+                          abgerechnet
+                        </span>
+                      )}
                     </p>
                   )}
-                  <div className="mt-4 flex min-w-0 flex-wrap gap-2">
+                  <Segmented
+                    className="mt-3"
+                    label={`Modus von ${list.title || "Liste"}`}
+                    options={MODE_OPTIONS}
+                    value={list.mode}
+                    onChange={(mode) => mode !== list.mode && onMode(list.listId, mode)}
+                  />
+                  <div className="mt-3 flex min-w-0 flex-wrap gap-2">
                     <Button
                       className="h-12 max-w-full min-w-0 flex-[1_1_12rem] rounded-2xl bg-accent px-3 text-base font-semibold text-accent-foreground shadow-none hover:bg-accent/80"
                       onClick={() => onCopy(list)}
@@ -348,9 +397,10 @@ function ListsTab({
 function CreateForm({ adminKey, onDone }: { adminKey: string; onDone: () => Promise<void> }) {
   const [title, setTitle] = useState("");
   const [date, setDate] = useState("");
+  const [mode, setMode] = useState<ListMode>("both");
   const mutation = useMutation({
     mutationFn: (input: { title: string; date: string }) =>
-      createList(adminKey, input.title, input.date, readStored(NAME_STORAGE) ?? ""),
+      createList({ adminKey, ...input, mode, actorName: readStored(NAME_STORAGE) ?? "" }),
     onSuccess: async () => {
       toast.success("Liste angelegt");
       await onDone();
@@ -392,6 +442,18 @@ function CreateForm({ adminKey, onDone }: { adminKey: string; onDone: () => Prom
           value={date}
           onChange={(e) => setDate(e.target.value)}
         />
+      </div>
+      <div className="space-y-1.5">
+        <span className="text-sm font-medium">Was soll die Liste können?</span>
+        <Segmented label="Modus" options={MODE_OPTIONS} value={mode} onChange={setMode} />
+        <p className="text-sm text-muted-foreground">
+          {mode === "both"
+            ? "Mitbringliste und PackSplit (Kosten teilen) mit Umschalter."
+            : mode === "potluck"
+              ? "Nur die Mitbringliste – ohne Kosten."
+              : "Nur PackSplit: Ausgaben teilen und ausgleichen."}{" "}
+          Später jederzeit änderbar.
+        </p>
       </div>
       <Button
         type="submit"

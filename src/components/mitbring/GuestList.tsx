@@ -4,6 +4,7 @@ import {
   CalendarDays,
   Check,
   CloudOff,
+  Euro,
   Loader2,
   Pencil,
   Plus,
@@ -14,12 +15,15 @@ import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { EditItemForm, type ItemPatch } from "@/components/mitbring/EditItemForm";
+import type { ExpenseDraft } from "@/components/mitbring/ExpenseForm";
+import { NamePicker, Segmented } from "@/components/mitbring/fields";
 import { HelpButton } from "@/components/mitbring/HelpButton";
 import { MyListBar } from "@/components/mitbring/MyListBar";
+import { PackSplit } from "@/components/mitbring/PackSplit";
 import { QtyStepper } from "@/components/mitbring/QtyStepper";
 import { fieldClass } from "@/components/mitbring/shared";
 import { ThemeToggle } from "@/components/mitbring/ThemeToggle";
-import { useList, useListMutation } from "@/components/mitbring/use-list";
+import { onItems, useList, useListMutation } from "@/components/mitbring/use-list";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   AlertDialog,
@@ -50,6 +54,7 @@ import {
   formatDate,
   isTemp,
   itemLabel,
+  maxClaimQty,
   myClaims,
   openLabel,
   openQty,
@@ -60,6 +65,7 @@ import {
   tempId,
   withBought,
   withClaim,
+  withClaimPatch,
   withItem,
   withItemPatch,
   withoutClaim,
@@ -73,15 +79,18 @@ import {
   fetchList,
   toggleBought,
   unclaimItem,
+  updateClaim,
   updateItem,
   type Claim,
   type Item,
 } from "@/lib/mitbring-api";
+import { knownNames } from "@/lib/split-logic";
 import {
   ADMIN_KEY_STORAGE,
   NAME_STORAGE,
   listCategoryStorage,
   listTabStorage,
+  listViewStorage,
   readSession,
   readStored,
   writeSession,
@@ -93,6 +102,12 @@ const SUGGESTED_CATEGORIES = ["Essen", "Getränke", "Zubehör"];
 const FILTERS = ["all", "open", "mine"] as const;
 type Filter = (typeof FILTERS)[number];
 const isFilter = (v: string | null): v is Filter => FILTERS.includes(v as Filter);
+
+const VIEWS = [
+  { value: "list", label: "Mitbringliste" },
+  { value: "split", label: "PackSplit" },
+] as const;
+type View = (typeof VIEWS)[number]["value"];
 
 type NewItem = {
   item: Item;
@@ -110,6 +125,11 @@ export function GuestList({ listId }: { listId: string }) {
   const [editTarget, setEditTarget] = useState<Item | null>(null);
   const [unclaimTarget, setUnclaimTarget] = useState<{ item: Item; claim: Claim } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Item | null>(null);
+  const [claimEditTarget, setClaimEditTarget] = useState<{ item: Item; claim: Claim } | null>(null);
+  const [view, setViewState] = useState<View>("list");
+  // Just ticked as bought in "Meine": offer to put its costs into PackSplit.
+  const [costPrompt, setCostPrompt] = useState<{ item: Item; claim: Claim } | null>(null);
+  const [expenseDraft, setExpenseDraft] = useState<ExpenseDraft | null>(null);
 
   useEffect(() => {
     setAdminKey(readStored(ADMIN_KEY_STORAGE));
@@ -118,8 +138,14 @@ export function GuestList({ listId }: { listId: string }) {
     const tab = readSession(listTabStorage(listId));
     if (isFilter(tab)) setFilterState(tab);
     setCategoryState(readSession(listCategoryStorage(listId)));
+    const storedView = readSession(listViewStorage(listId));
+    if (storedView === "list" || storedView === "split") setViewState(storedView);
   }, [listId]);
 
+  const setView = (next: View) => {
+    setViewState(next);
+    writeSession(listViewStorage(listId), next);
+  };
   const setFilter = (next: Filter) => {
     setFilterState(next);
     writeSession(listTabStorage(listId), next);
@@ -137,17 +163,31 @@ export function GuestList({ listId }: { listId: string }) {
 
   const toggle = useListMutation(listId, {
     mutationFn: toggleBought,
-    patch: (items, i) => withBought(items, i.itemId, i.claimId, i.bought),
+    patch: onItems((items, i) => withBought(items, i.itemId, i.claimId, i.bought)),
   });
   const unclaim = useListMutation(listId, {
     mutationFn: unclaimItem,
-    patch: (items, i) => withoutClaim(items, i.itemId, i.claimId),
+    patch: onItems((items, i) => withoutClaim(items, i.itemId, i.claimId)),
     success: () => "Ausgetragen",
   });
   const remove = useListMutation(listId, {
     mutationFn: deleteItem,
-    patch: (items, i) => withoutItem(items, i.itemId),
+    patch: onItems((items, i) => withoutItem(items, i.itemId)),
     success: () => "Artikel gelöscht",
+  });
+  const adjustClaim = useListMutation(listId, {
+    mutationFn: (i: {
+      itemId: string;
+      claimId: string;
+      name: string;
+      qty: number;
+      note: string;
+      adminKey: string;
+    }) => updateClaim({ listId, ...i, actorName: name || "Admin" }),
+    patch: onItems((items, i) =>
+      withClaimPatch(items, i.itemId, i.claimId, { name: i.name, qty: i.qty, note: i.note }),
+    ),
+    success: () => "Eintrag angepasst",
   });
   const edit = useListMutation(listId, {
     mutationFn: (i: {
@@ -163,14 +203,24 @@ export function GuestList({ listId }: { listId: string }) {
         actorName: i.actorName,
         ...(i.adminKey ? { adminKey: i.adminKey } : {}),
       }),
-    patch: (items, i) => withItemPatch(items, i.itemId, i.patch),
+    patch: onItems((items, i) => withItemPatch(items, i.itemId, i.patch)),
     success: () => "Artikel geändert",
   });
   const claim = useListMutation(listId, {
-    mutationFn: ({ claim: c, itemId }: { itemId: string; claim: Claim }) =>
-      claimItem({ listId, itemId, name: c.name, qty: c.qty, note: c.note, actorName: c.name }),
-    patch: (items, i) => withClaim(items, i.itemId, i.claim),
-    success: () => "Eingetragen – danke!",
+    mutationFn: ({
+      claim: c,
+      itemId,
+      actorName,
+    }: {
+      itemId: string;
+      claim: Claim;
+      actorName: string;
+    }) => claimItem({ listId, itemId, name: c.name, qty: c.qty, note: c.note, actorName }),
+    patch: onItems((items, i) => withClaim(items, i.itemId, i.claim)),
+    success: (i) =>
+      sameName(i.claim.name, i.actorName)
+        ? "Eingetragen – danke!"
+        : `Für ${i.claim.name} eingetragen`,
   });
   const add = useListMutation(listId, {
     mutationFn: async ({ item, claim: own }: NewItem) => {
@@ -205,7 +255,7 @@ export function GuestList({ listId }: { listId: string }) {
         return "claimFailed" as const;
       }
     },
-    patch: (items, i) => withItem(items, i.item),
+    patch: onItems((items, i) => withItem(items, i.item)),
     success: (_input, result) => {
       if (result === "claimed") return "Hinzugefügt und für dich eingetragen";
       if (result === "added") return "Artikel hinzugefügt";
@@ -261,6 +311,12 @@ export function GuestList({ listId }: { listId: string }) {
   }
 
   const { list, items } = query.data;
+  const mode = list.mode;
+  const activeView: View = mode === "potluck" ? "list" : mode === "splitwise" ? "split" : view;
+  // Expenses can still be added: PackSplit is on and not settled yet.
+  const canAddCosts = mode === "both" && list.financeStatus === "open";
+  const linkedClaimIds = new Set(query.data.expenses.map((e) => e.linkedClaimId).filter(Boolean));
+  const names = knownNames(query.data, name);
   const stats = progress(items);
   const allCategories = categories(items);
   const activeCategory = category && allCategories.includes(category) ? category : null;
@@ -304,10 +360,10 @@ export function GuestList({ listId }: { listId: string }) {
       <header className="pt-2">
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
           <p className="min-w-0 truncate text-sm font-semibold tracking-wide text-brand uppercase">
-            PackIn · Mitbringliste
+            PackIn · {activeView === "split" ? "PackSplit" : "Mitbringliste"}
           </p>
           <div className="flex shrink-0 items-center gap-1">
-            <HelpButton />
+            <HelpButton mode={mode} />
             <ThemeToggle />
           </div>
         </div>
@@ -333,140 +389,174 @@ export function GuestList({ listId }: { listId: string }) {
         </p>
       )}
 
-      <section className="mt-5 rounded-3xl bg-primary p-5 text-primary-foreground shadow-card">
-        <div className="flex items-end justify-between gap-3">
-          <p className="font-medium">
-            {stats.needed === 0
-              ? "Noch nichts auf der Liste"
-              : stats.claimed === stats.needed
-                ? "Alles vergeben 🎉"
-                : `${stats.claimed} von ${stats.needed} vergeben`}
-          </p>
-          <p className="font-display text-3xl leading-none font-bold tabular-nums">
-            {stats.percent}%
-          </p>
-        </div>
-        <div
-          role="progressbar"
-          aria-label="Fortschritt"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={stats.percent}
-          className="mt-4 h-3 overflow-hidden rounded-full bg-primary-foreground/20"
-        >
-          <div
-            className="h-full rounded-full bg-highlight transition-[width] duration-500"
-            style={{ width: `${stats.percent}%` }}
-          />
-        </div>
-      </section>
-
-      <div className="mt-5 grid grid-cols-3 gap-1 rounded-2xl bg-secondary p-1">
-        {filters.map((f) => (
-          <button
-            key={f.value}
-            type="button"
-            aria-pressed={filter === f.value}
-            onClick={() => setFilter(f.value)}
-            className={cn(
-              "flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-xl px-1 text-[0.95rem] font-semibold transition-colors",
-              filter === f.value ? "bg-card shadow-sm" : "text-muted-foreground",
-            )}
-          >
-            <span className="truncate">{f.label}</span>
-            {f.count !== undefined && (
-              <span className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground tabular-nums">
-                {f.count}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
-
-      {inMine && (
-        <MyListBar
-          name={name}
-          count={mineCount}
-          onName={saveName}
-          onCopy={copyShoppingList}
-          onDownload={downloadShoppingList}
+      {mode === "both" && (
+        <Segmented
+          className="mt-5"
+          label="Bereich"
+          options={VIEWS}
+          value={activeView}
+          onChange={setView}
         />
       )}
 
-      {allCategories.length > 1 && (
-        <div className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1" aria-label="Kategorien">
-          {[null, ...allCategories].map((c) => (
-            <button
-              key={c ?? "__alle"}
-              type="button"
-              aria-pressed={activeCategory === c}
-              onClick={() => setCategory(c)}
-              className={cn(
-                "h-11 shrink-0 rounded-full border px-4 text-sm font-semibold transition-colors",
-                activeCategory === c
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-card text-foreground",
-              )}
-            >
-              {c ?? "Alle Kategorien"}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {groups.length === 0 ? (
-        <div className="mt-6 rounded-3xl border border-dashed border-input p-8 text-center text-muted-foreground">
-          {items.length === 0
-            ? "Noch nichts auf der Liste. Füge den ersten Artikel hinzu!"
-            : inMine
-              ? name
-                ? "Du hast noch nichts übernommen."
-                : "Trag oben deinen Namen ein, um deine Einträge zu sehen."
-              : filter === "open"
-                ? "Hier ist nichts mehr offen. 🎉"
-                : "Keine Artikel in dieser Kategorie."}
-        </div>
+      {activeView === "split" ? (
+        <PackSplit
+          listId={listId}
+          data={query.data}
+          name={name}
+          onName={saveName}
+          adminKey={adminKey}
+          draft={expenseDraft}
+          onDraftHandled={() => setExpenseDraft(null)}
+        />
       ) : (
-        groups.map((group) => (
-          <section key={group.name} className="mt-6">
-            <h2 className="mb-2 px-1 text-sm font-bold tracking-wide text-muted-foreground uppercase">
-              {group.name}
-            </h2>
-            <ul className="space-y-3">
-              {group.items.map((item) => (
-                <ItemCard
-                  key={item.itemId}
-                  item={item}
-                  canEdit={canEditItem(item, name, !!adminKey)}
-                  canToggle={(c) => canToggleBought(c, name, inMine)}
-                  onClaim={() => setClaimTarget(item)}
-                  onUnclaim={(c) => setUnclaimTarget({ item, claim: c })}
-                  onToggle={(c, bought) =>
-                    toggle.mutate({
-                      listId,
-                      itemId: item.itemId,
-                      claimId: c.claimId,
-                      bought,
-                      actorName: name,
-                    })
-                  }
-                  onEdit={() => setEditTarget(item)}
-                  onDelete={() => setDeleteTarget(item)}
-                />
-              ))}
-            </ul>
+        <>
+          <section className="mt-5 rounded-3xl bg-primary p-5 text-primary-foreground shadow-card">
+            <div className="flex items-end justify-between gap-3">
+              <p className="font-medium">
+                {stats.needed === 0
+                  ? "Noch nichts auf der Liste"
+                  : stats.claimed === stats.needed
+                    ? "Alles vergeben 🎉"
+                    : `${stats.claimed} von ${stats.needed} vergeben`}
+              </p>
+              <p className="font-display text-3xl leading-none font-bold tabular-nums">
+                {stats.percent}%
+              </p>
+            </div>
+            <div
+              role="progressbar"
+              aria-label="Fortschritt"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={stats.percent}
+              className="mt-4 h-3 overflow-hidden rounded-full bg-primary-foreground/20"
+            >
+              <div
+                className="h-full rounded-full bg-highlight transition-[width] duration-500"
+                style={{ width: `${stats.percent}%` }}
+              />
+            </div>
           </section>
-        ))
-      )}
 
-      <div className="fixed inset-x-0 bottom-0 z-40 bg-linear-to-t from-background via-background to-transparent px-4 pt-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        <Button
-          className="mx-auto flex h-14 w-full max-w-xl rounded-2xl text-base font-semibold shadow-card"
-          onClick={() => setAddOpen(true)}
-        >
-          <Plus className="size-5" /> Artikel hinzufügen
-        </Button>
-      </div>
+          <div className="mt-5 grid grid-cols-3 gap-1 rounded-2xl bg-secondary p-1">
+            {filters.map((f) => (
+              <button
+                key={f.value}
+                type="button"
+                aria-pressed={filter === f.value}
+                onClick={() => setFilter(f.value)}
+                className={cn(
+                  "flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-xl px-1 text-[0.95rem] font-semibold transition-colors",
+                  filter === f.value ? "bg-card shadow-sm" : "text-muted-foreground",
+                )}
+              >
+                <span className="truncate">{f.label}</span>
+                {f.count !== undefined && (
+                  <span className="inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground tabular-nums">
+                    {f.count}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          {inMine && (
+            <MyListBar
+              name={name}
+              count={mineCount}
+              onName={saveName}
+              onCopy={copyShoppingList}
+              onDownload={downloadShoppingList}
+            />
+          )}
+
+          {allCategories.length > 1 && (
+            <div
+              className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1"
+              aria-label="Kategorien"
+            >
+              {[null, ...allCategories].map((c) => (
+                <button
+                  key={c ?? "__alle"}
+                  type="button"
+                  aria-pressed={activeCategory === c}
+                  onClick={() => setCategory(c)}
+                  className={cn(
+                    "h-11 shrink-0 rounded-full border px-4 text-sm font-semibold transition-colors",
+                    activeCategory === c
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-card text-foreground",
+                  )}
+                >
+                  {c ?? "Alle Kategorien"}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {groups.length === 0 ? (
+            <div className="mt-6 rounded-3xl border border-dashed border-input p-8 text-center text-muted-foreground">
+              {items.length === 0
+                ? "Noch nichts auf der Liste. Füge den ersten Artikel hinzu!"
+                : inMine
+                  ? name
+                    ? "Du hast noch nichts übernommen."
+                    : "Trag oben deinen Namen ein, um deine Einträge zu sehen."
+                  : filter === "open"
+                    ? "Hier ist nichts mehr offen. 🎉"
+                    : "Keine Artikel in dieser Kategorie."}
+            </div>
+          ) : (
+            groups.map((group) => (
+              <section key={group.name} className="mt-6">
+                <h2 className="mb-2 px-1 text-sm font-bold tracking-wide text-muted-foreground uppercase">
+                  {group.name}
+                </h2>
+                <ul className="space-y-3">
+                  {group.items.map((item) => (
+                    <ItemCard
+                      key={item.itemId}
+                      item={item}
+                      canEdit={canEditItem(item, name, !!adminKey)}
+                      canToggle={(c) => canToggleBought(c, name, inMine)}
+                      isLinked={(c) => linkedClaimIds.has(c.claimId)}
+                      onAdjust={
+                        adminKey ? (c) => setClaimEditTarget({ item, claim: c }) : undefined
+                      }
+                      onClaim={() => setClaimTarget(item)}
+                      onUnclaim={(c) => setUnclaimTarget({ item, claim: c })}
+                      onToggle={(c, bought) => {
+                        toggle.mutate({
+                          listId,
+                          itemId: item.itemId,
+                          claimId: c.claimId,
+                          bought,
+                          actorName: name,
+                        });
+                        if (bought && canAddCosts && !linkedClaimIds.has(c.claimId)) {
+                          setCostPrompt({ item, claim: c });
+                        }
+                      }}
+                      onEdit={() => setEditTarget(item)}
+                      onDelete={() => setDeleteTarget(item)}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))
+          )}
+
+          <div className="fixed inset-x-0 bottom-0 z-40 bg-linear-to-t from-background via-background to-transparent px-4 pt-6 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <Button
+              className="mx-auto flex h-14 w-full max-w-xl rounded-2xl text-base font-semibold shadow-card"
+              onClick={() => setAddOpen(true)}
+            >
+              <Plus className="size-5" /> Artikel hinzufügen
+            </Button>
+          </div>
+        </>
+      )}
 
       <Drawer open={addOpen} onOpenChange={setAddOpen} shouldScaleBackground={false}>
         <DrawerContent className="mx-auto max-h-[92dvh] max-w-xl rounded-t-3xl">
@@ -495,18 +585,26 @@ export function GuestList({ listId }: { listId: string }) {
           {claimTarget && (
             <>
               <DrawerHeader className="text-left">
-                <DrawerTitle className="font-display text-2xl">Ich bring’s mit</DrawerTitle>
-                <DrawerDescription>{itemLabel(claimTarget)}</DrawerDescription>
+                <DrawerTitle className="font-display text-2xl">
+                  {adminKey ? "Eintragen" : "Ich bring’s mit"}
+                </DrawerTitle>
+                <DrawerDescription>
+                  {adminKey
+                    ? `${itemLabel(claimTarget)} – auch für Gäste ohne App`
+                    : itemLabel(claimTarget)}
+                </DrawerDescription>
               </DrawerHeader>
               <ClaimForm
                 key={claimTarget.itemId}
                 item={claimTarget}
-                initialName={name}
-                onName={saveName}
+                initialName={adminKey ? "" : name}
+                // The admin assigns for others: their names are offered, the own name stays.
+                names={adminKey ? names : null}
+                onName={adminKey ? () => undefined : saveName}
                 onSubmit={(c) => {
                   const itemId = claimTarget.itemId;
                   setClaimTarget(null);
-                  claim.mutate({ itemId, claim: c });
+                  claim.mutate({ itemId, claim: c, actorName: name || c.name });
                 }}
               />
             </>
@@ -539,6 +637,70 @@ export function GuestList({ listId }: { listId: string }) {
           )}
         </DrawerContent>
       </Drawer>
+
+      <Drawer
+        open={!!claimEditTarget}
+        onOpenChange={(open) => !open && setClaimEditTarget(null)}
+        shouldScaleBackground={false}
+      >
+        <DrawerContent className="mx-auto max-h-[92dvh] max-w-xl rounded-t-3xl">
+          {claimEditTarget && (
+            <>
+              <DrawerHeader className="text-left">
+                <DrawerTitle className="font-display text-2xl">Eintrag anpassen</DrawerTitle>
+                <DrawerDescription>{itemLabel(claimEditTarget.item)}</DrawerDescription>
+              </DrawerHeader>
+              <ClaimEditForm
+                key={claimEditTarget.claim.claimId}
+                item={claimEditTarget.item}
+                claim={claimEditTarget.claim}
+                names={names}
+                onSubmit={(patch) => {
+                  const { item, claim: c } = claimEditTarget;
+                  setClaimEditTarget(null);
+                  if (adminKey)
+                    adjustClaim.mutate({
+                      itemId: item.itemId,
+                      claimId: c.claimId,
+                      ...patch,
+                      adminKey,
+                    });
+                }}
+              />
+            </>
+          )}
+        </DrawerContent>
+      </Drawer>
+
+      <AlertDialog open={!!costPrompt} onOpenChange={(o) => !o && setCostPrompt(null)}>
+        <AlertDialogContent className="max-w-sm rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Besorgt – danke!</AlertDialogTitle>
+            <AlertDialogDescription>
+              Möchtest du die Kosten dafür direkt in PackSplit eintragen?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2">
+            <AlertDialogCancel className="h-12 rounded-xl text-base">Nein, danke</AlertDialogCancel>
+            <AlertDialogAction
+              className="h-12 rounded-xl text-base"
+              onClick={() => {
+                if (!costPrompt) return;
+                const { item, claim: c } = costPrompt;
+                setExpenseDraft({
+                  title: c.qty > 1 ? `${c.qty}× ${item.itemName}` : item.itemName,
+                  paidBy: c.name,
+                  linkedItemId: item.itemId,
+                  linkedClaimId: c.claimId,
+                });
+                setView("split");
+              }}
+            >
+              Ja, eintragen
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={!!unclaimTarget} onOpenChange={(o) => !o && setUnclaimTarget(null)}>
         <AlertDialogContent className="max-w-sm rounded-3xl">
@@ -605,6 +767,8 @@ function ItemCard({
   item,
   canEdit,
   canToggle,
+  isLinked,
+  onAdjust,
   onClaim,
   onUnclaim,
   onToggle,
@@ -615,6 +779,10 @@ function ItemCard({
   canEdit: boolean;
   /** Whether this claim gets the "besorgt" checkbox (own claims in "Meine"). */
   canToggle: (claim: Claim) => boolean;
+  /** Whether an expense in PackSplit points to this claim. */
+  isLinked: (claim: Claim) => boolean;
+  /** Admin only: change who brings how many. */
+  onAdjust: ((claim: Claim) => void) | undefined;
   onClaim: () => void;
   onUnclaim: (claim: Claim) => void;
   onToggle: (claim: Claim, bought: boolean) => void;
@@ -722,20 +890,37 @@ function ItemCard({
                         <Check className="size-3.5" /> besorgt
                       </span>
                     ))}
+                  {isLinked(claim) && (
+                    <span className="ml-1.5 inline-flex h-6 items-center gap-1 rounded-full bg-accent px-2 align-middle text-xs font-semibold text-accent-foreground">
+                      <Euro className="size-3.5" /> in PackSplit
+                    </span>
+                  )}
                 </p>
                 {pending ? (
                   <span className="flex size-10 items-center justify-center text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" aria-label="wird gespeichert" />
                   </span>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => onUnclaim(claim)}
-                    aria-label={`${claim.name} austragen`}
-                    className="flex size-10 shrink-0 items-center justify-center rounded-xl text-muted-foreground active:bg-card"
-                  >
-                    <X className="size-4" />
-                  </button>
+                  <div className="flex shrink-0">
+                    {onAdjust && (
+                      <button
+                        type="button"
+                        onClick={() => onAdjust(claim)}
+                        aria-label={`Eintrag von ${claim.name} anpassen`}
+                        className="flex size-10 shrink-0 items-center justify-center rounded-xl text-muted-foreground active:bg-card"
+                      >
+                        <Pencil className="size-4" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onUnclaim(claim)}
+                      aria-label={`${claim.name} austragen`}
+                      className="flex size-10 shrink-0 items-center justify-center rounded-xl text-muted-foreground active:bg-card"
+                    >
+                      <X className="size-4" />
+                    </button>
+                  </div>
                 )}
               </li>
             );
@@ -756,14 +941,78 @@ function ItemCard({
   );
 }
 
+/** Admin only: rename a claim, change its amount or note. */
+function ClaimEditForm({
+  item,
+  claim,
+  names,
+  onSubmit,
+}: {
+  item: Item;
+  claim: Claim;
+  names: string[];
+  onSubmit: (patch: { name: string; qty: number; note: string }) => void;
+}) {
+  const max = maxClaimQty(item, claim.claimId);
+  const [name, setName] = useState(claim.name);
+  const [qty, setQty] = useState(Math.min(claim.qty, max));
+  const [note, setNote] = useState(claim.note);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (name.trim()) onSubmit({ name: name.trim(), qty, note: note.trim() });
+  };
+
+  return (
+    <form
+      onSubmit={submit}
+      className="space-y-4 overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+    >
+      <NamePicker
+        id="adjust-name"
+        label="Wer bringt es mit?"
+        value={name}
+        onChange={setName}
+        names={names}
+      />
+      {max > 1 && (
+        <div className="space-y-1.5">
+          <Label htmlFor="adjust-qty">Wie viele? (höchstens {max})</Label>
+          <QtyStepper id="adjust-qty" value={qty} max={max} onChange={setQty} />
+        </div>
+      )}
+      <div className="space-y-1.5">
+        <Label htmlFor="adjust-note">Notiz (optional)</Label>
+        <Input
+          id="adjust-note"
+          className={fieldClass}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          maxLength={120}
+        />
+      </div>
+      <Button
+        type="submit"
+        disabled={!name.trim()}
+        className="h-14 w-full rounded-2xl text-base font-semibold"
+      >
+        Speichern
+      </Button>
+    </form>
+  );
+}
+
 function ClaimForm({
   item,
   initialName,
+  names,
   onName,
   onSubmit,
 }: {
   item: Item;
   initialName: string;
+  /** Set for the admin, who picks whom to assign it to. */
+  names: string[] | null;
   onName: (name: string) => void;
   onSubmit: (claim: Claim) => void;
 }) {
@@ -791,18 +1040,28 @@ function ClaimForm({
       onSubmit={submit}
       className="space-y-4 overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
     >
-      <div className="space-y-1.5">
-        <Label htmlFor="claim-name">Dein Name</Label>
-        <Input
+      {names ? (
+        <NamePicker
           id="claim-name"
-          className={fieldClass}
+          label="Wer bringt es mit?"
           value={name}
-          onChange={(e) => setName(e.target.value)}
-          autoComplete="given-name"
-          maxLength={60}
-          required
+          onChange={setName}
+          names={names}
         />
-      </div>
+      ) : (
+        <div className="space-y-1.5">
+          <Label htmlFor="claim-name">Dein Name</Label>
+          <Input
+            id="claim-name"
+            className={fieldClass}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            autoComplete="given-name"
+            maxLength={60}
+            required
+          />
+        </div>
+      )}
       {open > 1 && (
         <div className="space-y-1.5">
           <Label htmlFor="claim-qty">Wie viele bringst du mit? (noch {open} offen)</Label>

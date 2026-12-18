@@ -33,6 +33,24 @@ export function withClaim(items: Item[], itemId: string, claim: Claim) {
   return mapItem(items, itemId, (i) => ({ ...i, claims: [...i.claims, claim] }));
 }
 
+export function withClaimPatch(
+  items: Item[],
+  itemId: string,
+  claimId: string,
+  patch: Partial<Pick<Claim, "name" | "qty" | "note">>,
+) {
+  return mapItem(items, itemId, (i) => ({
+    ...i,
+    claims: i.claims.map((c) => (c.claimId === claimId ? { ...c, ...patch } : c)),
+  }));
+}
+
+/** The most a claim can hold without the item being over-claimed. */
+export function maxClaimQty(item: Item, claimId: string): number {
+  const others = item.claims.reduce((sum, c) => sum + (c.claimId === claimId ? 0 : c.qty), 0);
+  return Math.max(1, item.neededQty - others);
+}
+
 export function withoutItem(items: Item[], itemId: string) {
   return items.filter((i) => i.itemId !== itemId);
 }
