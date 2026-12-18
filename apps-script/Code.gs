@@ -11,7 +11,8 @@
  *   Ausgaben           expenseId | listId | title | amountCents | paidBy | splitType | splitsJson | date | note | linkedItemId | linkedClaimId | createdBy | createdAt
  *   Zahlungen          paymentId | listId | fromName | toName | amountCents | method | paidAt | note | createdBy | createdAt
  *   Personen           personId | name | paypalLink | paypalRequest | paypalRequestedAt | formerNames | createdAt | updatedAt
- *   Listen_Teilnehmer  listId | personId | addedAt | costsDoneAt   (costsDoneAt: „meine Kosten sind alle drin“)
+ *   Listen_Teilnehmer  listId | personId | addedAt | costsDoneAt | headcount
+ *                      (costsDoneAt: „meine Kosten sind alle drin“; headcount: zahlt für so viele Leute, Standard 1)
  *   Teilnehmer_Links   (alt, nur noch gelesen: wird beim ersten Anlegen von „Personen“ übernommen)
  *
  * Personen sind kleine Profile ohne Konto: erkannt am Namen, angelegt beim ersten Eintrag
@@ -29,7 +30,14 @@ const LOG_HEADERS = ["timestamp", "listId", "listTitle", "action", "actorName", 
 const EXPENSE_HEADERS = ["expenseId", "listId", "title", "amountCents", "paidBy", "splitType", "splitsJson", "date", "note", "linkedItemId", "linkedClaimId", "createdBy", "createdAt"];
 const PAYMENT_HEADERS = ["paymentId", "listId", "fromName", "toName", "amountCents", "method", "paidAt", "note", "createdBy", "createdAt"];
 const PERSON_HEADERS = ["personId", "name", "paypalLink", "paypalRequest", "paypalRequestedAt", "formerNames", "createdAt", "updatedAt"];
-const MEMBER_HEADERS = ["listId", "personId", "addedAt", "costsDoneAt"];
+const MEMBER_HEADERS = ["listId", "personId", "addedAt", "costsDoneAt", "headcount"];
+const MAX_HEADCOUNT = 10;
+
+/** Für wie viele Leute jemand in einer Liste zahlt (z. B. 2 mit Partner); leer = 1. */
+function headcountOf(m) {
+  const n = Math.round(Number(m.headcount) || 1);
+  return Math.min(MAX_HEADCOUNT, Math.max(1, n));
+}
 
 const LIST_MODES = ["both", "potluck", "splitwise"];
 const SPLIT_TYPES = ["equal", "exact", "shares"];
@@ -447,7 +455,11 @@ function personJson(people, r) {
     paypalRequestedAt: isoStr(r.paypalRequestedAt),
     listIds: people.memberRows
       .filter((m) => String(m.personId) === String(r.personId))
-      .map((m) => String(m.listId))
+      .map((m) => String(m.listId)),
+    // Nur Listen, in denen die Person für mehr als sich selbst zahlt.
+    headcounts: people.memberRows
+      .filter((m) => String(m.personId) === String(r.personId) && headcountOf(m) > 1)
+      .map((m) => ({ listId: String(m.listId), count: headcountOf(m) }))
   };
 }
 
@@ -517,7 +529,14 @@ function readPeopleForList(ss, listId) {
       .filter((r) => r.paypalLink || r.paypalRequest)
       .map((r) => ({ name: String(r.name), paypalLink: String(r.paypalLink || ""), paypalRequest: String(r.paypalRequest || "") })),
     renames: renames,
-    costsDone: members.filter((r) => doneIds.indexOf(String(r.personId)) !== -1).map((r) => String(r.name))
+    costsDone: members.filter((r) => doneIds.indexOf(String(r.personId)) !== -1).map((r) => String(r.name)),
+    headcounts: memberRows
+      .filter((m) => headcountOf(m) > 1)
+      .map((m) => {
+        const person = members.find((r) => String(r.personId) === String(m.personId));
+        return person ? { name: String(person.name), count: headcountOf(m) } : null;
+      })
+      .filter(Boolean)
   };
 }
 
@@ -697,6 +716,16 @@ function handlePeopleAction(ss, overview, ocol, action, body, isAdmin) {
     if (!listInfo) return jsonResponse({ error: "Liste nicht gefunden" });
     if (body.member) {
       if (addMember(people, listInfo.listId, rec.personId)) logPeople("Person zur Liste hinzugefügt", String(rec.name), listInfo);
+      // Optional: zahlt in dieser Liste für mehrere (z. B. 2 mit Partner).
+      if (body.headcount !== undefined) {
+        const count = headcountOf({ headcount: body.headcount });
+        const row = people.memberRows.find((m) => String(m.personId) === String(rec.personId) && String(m.listId) === String(listInfo.listId));
+        if (headcountOf(row) !== count) {
+          updateRecord(people.memberSheet, people.memberCol, row._row, { headcount: count });
+          row.headcount = count;
+          logPeople("Zahlt für " + count + (count === 1 ? " Person" : " Personen"), String(rec.name), listInfo);
+        }
+      }
     } else {
       const rows = people.memberRows.filter((m) => String(m.personId) === String(rec.personId) && String(m.listId) === String(listInfo.listId));
       if (rows.length) {
@@ -831,7 +860,8 @@ function doGet(e) {
     paypalLinks: people ? people.paypalLinks : readLegacyLinks(ss, listInfo.listId),
     members: people ? people.members : [],
     renames: people ? people.renames : [],
-    costsDone: people ? people.costsDone : []
+    costsDone: people ? people.costsDone : [],
+    headcounts: people ? people.headcounts : []
   });
 }
 

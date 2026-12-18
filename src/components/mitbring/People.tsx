@@ -3,7 +3,7 @@ import { Check, Link2, Loader2, Pencil, Plus, Trash2, User, Users, X } from "luc
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
-import { NamePicker } from "@/components/mitbring/fields";
+import { NamePicker, Stepper } from "@/components/mitbring/fields";
 import { errorText, fieldClass } from "@/components/mitbring/shared";
 import {
   AlertDialog,
@@ -37,7 +37,7 @@ import {
   type ListInfo,
   type Person,
 } from "@/lib/mitbring-api";
-import { paypalUser } from "@/lib/split-logic";
+import { MAX_HEADCOUNT, paypalUser } from "@/lib/split-logic";
 import { NAME_STORAGE, readStored } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 
@@ -185,14 +185,25 @@ export function PeopleTab({ adminKey, lists }: { adminKey: string; lists: ListIn
                 </div>
                 {p.listIds.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {p.listIds.map((id) => (
-                      <span
-                        key={id}
-                        className="inline-flex h-7 max-w-full items-center rounded-full bg-accent px-2.5 text-xs font-semibold text-accent-foreground"
-                      >
-                        <span className="truncate">{titleOf(id)}</span>
-                      </span>
-                    ))}
+                    {p.listIds.map((id) => {
+                      const count = p.headcounts.find((h) => h.listId === id)?.count ?? 1;
+                      return (
+                        <span
+                          key={id}
+                          className="inline-flex h-7 max-w-full items-center gap-1 rounded-full bg-accent px-2.5 text-xs font-semibold text-accent-foreground"
+                        >
+                          <span className="truncate">{titleOf(id)}</span>
+                          {count > 1 && (
+                            <span
+                              className="shrink-0 tabular-nums"
+                              aria-label={`zahlt für ${count} Personen`}
+                            >
+                              · ×{count}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
               </li>
@@ -261,6 +272,13 @@ function PersonForm({
   const [name, setName] = useState(person?.name ?? "");
   const [link, setLink] = useState(person?.paypalLink ?? "");
   const [listIds, setListIds] = useState<string[]>(person?.listIds ?? []);
+  // How many people this person pays for, per list (e.g. 2 with a partner).
+  const countBefore = (listId: string) =>
+    person?.headcounts.find((h) => h.listId === listId)?.count ?? 1;
+  const [counts, setCounts] = useState<Record<string, number>>(() =>
+    Object.fromEntries((person?.headcounts ?? []).map((h) => [h.listId, h.count])),
+  );
+  const countOf = (listId: string) => counts[listId] ?? 1;
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const trimmed = name.trim();
@@ -292,8 +310,16 @@ function PersonForm({
       const before = new Set(person?.listIds ?? []);
       for (const listId of lists.map((l) => l.listId)) {
         const member = listIds.includes(listId);
-        if (member !== before.has(listId)) {
-          await setMembership({ ...actor, personId, listId, member });
+        const count = countOf(listId);
+        const countChanged = member && count !== (before.has(listId) ? countBefore(listId) : 1);
+        if (member !== before.has(listId) || countChanged) {
+          await setMembership({
+            ...actor,
+            personId,
+            listId,
+            member,
+            ...(countChanged ? { headcount: count } : {}),
+          });
         }
       }
       return renamedEntries;
@@ -402,6 +428,25 @@ function PersonForm({
                       {date && <span className="block text-sm text-muted-foreground">{date}</span>}
                     </span>
                   </button>
+                  {on && (
+                    <div className="mt-1 flex min-h-12 items-center justify-between gap-2 rounded-2xl bg-muted py-1 pr-1 pl-3">
+                      <span className="min-w-0 text-sm">
+                        <span className="font-semibold">Zahlt für</span>{" "}
+                        <span className="text-muted-foreground">
+                          {countOf(l.listId) === 1
+                            ? "sich allein"
+                            : `${countOf(l.listId)} Personen (z. B. mit Partner)`}
+                        </span>
+                      </span>
+                      <Stepper
+                        label={`Personen für ${trimmed || "diese Person"} in ${l.title || "dieser Liste"}`}
+                        value={countOf(l.listId)}
+                        min={1}
+                        max={MAX_HEADCOUNT}
+                        onChange={(n) => setCounts({ ...counts, [l.listId]: n })}
+                      />
+                    </div>
+                  )}
                 </li>
               );
             })}

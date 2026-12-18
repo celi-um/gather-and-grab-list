@@ -440,6 +440,7 @@ export function PackSplit({
               key={draft?.linkedClaimId ?? "new"}
               draft={draft}
               names={names}
+              headcounts={data.headcounts}
               me={name}
               isAdmin={isAdmin}
               linkOptions={linkOptions}
@@ -465,6 +466,7 @@ export function PackSplit({
                 key={editTarget.expenseId}
                 initial={editTarget}
                 names={names}
+                headcounts={data.headcounts}
                 me={name}
                 isAdmin={isAdmin}
                 linkOptions={null}

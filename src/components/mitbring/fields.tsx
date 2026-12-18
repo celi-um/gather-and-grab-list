@@ -44,6 +44,47 @@ export function Segmented<T extends string>({
 }
 
 /** A name field with the list's known names as one-tap chips below it. */
+/** − n + with big touch targets. */
+export function Stepper({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (n: number) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex shrink-0 items-center gap-1">
+      <button
+        type="button"
+        aria-label="Weniger"
+        disabled={value <= min}
+        onClick={() => onChange(Math.max(min, value - 1))}
+        className="flex size-10 items-center justify-center rounded-xl bg-card text-lg font-semibold active:bg-accent disabled:opacity-40"
+      >
+        −
+      </button>
+      <output className="w-7 text-center font-display text-lg font-semibold tabular-nums">
+        {value}
+      </output>
+      <button
+        type="button"
+        aria-label="Mehr"
+        disabled={value >= max}
+        onClick={() => onChange(Math.min(max, value + 1))}
+        className="flex size-10 items-center justify-center rounded-xl bg-card text-lg font-semibold active:bg-accent disabled:opacity-40"
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
 export function NamePicker({
   id,
   label,

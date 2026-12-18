@@ -69,7 +69,10 @@ export type ListData = {
   renames: Rename[];
   /** Who said "all my costs are in"; the admin settles up when it fits. */
   costsDone: string[];
+  /** People who pay for more than themselves here (e.g. 2 with a partner); others count 1. */
+  headcounts: Headcount[];
 };
+export type Headcount = { name: string; count: number };
 /** A small profile without an account, the same in every list. */
 export type Person = {
   personId: string;
@@ -78,6 +81,8 @@ export type Person = {
   paypalRequest: string;
   paypalRequestedAt: string;
   listIds: string[];
+  /** Lists in which this person pays for more than one (missing: 1). */
+  headcounts: { listId: string; count: number }[];
 };
 export type LogEntry = {
   timestamp: string;
@@ -215,6 +220,9 @@ export async function fetchList(listId: string): Promise<ListData> {
     costsDone: (Array.isArray(data["costsDone"]) ? (data["costsDone"] as unknown[]) : [])
       .map((n) => str(n).trim())
       .filter(Boolean),
+    headcounts: arr(data["headcounts"])
+      .map((h) => ({ name: str(h["name"]).trim(), count: Math.round(Number(h["count"]) || 1) }))
+      .filter((h) => h.name && h.count > 1),
     renames: arr(data["renames"])
       .map((r) => ({ from: str(r["from"]).trim(), to: str(r["to"]).trim() }))
       .filter((r) => r.from && r.to),
@@ -356,6 +364,9 @@ function toPerson(p: Record<string, unknown>): Person {
     paypalRequest: str(p["paypalRequest"]),
     paypalRequestedAt: str(p["paypalRequestedAt"]),
     listIds: (Array.isArray(p["listIds"]) ? (p["listIds"] as unknown[]) : []).map(str),
+    headcounts: arr(p["headcounts"])
+      .map((h) => ({ listId: str(h["listId"]), count: Math.round(Number(h["count"]) || 1) }))
+      .filter((h) => h.listId && h.count > 1),
   };
 }
 
@@ -395,7 +406,7 @@ export function deletePerson(input: AdminActor & { personId: string }) {
 }
 
 export function setMembership(
-  input: AdminActor & { personId: string; listId: string; member: boolean },
+  input: AdminActor & { personId: string; listId: string; member: boolean; headcount?: number },
 ) {
   return post({ action: "setMembership", ...input });
 }

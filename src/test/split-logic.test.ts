@@ -11,6 +11,7 @@ import {
   computeSplits,
   formatEuro,
   hasCostsDone,
+  headcountOf,
   knownNames,
   linkableClaims,
   linkFor,
@@ -257,7 +258,10 @@ describe("PackSplit – Rechte und Verknüpfungen", () => {
       members: ["Emil", "ben"],
       renames: [],
       costsDone: ["cem"],
+      headcounts: [{ name: "Natalie", count: 2 }],
     };
+    expect(headcountOf(data.headcounts, "natalie")).toBe(2);
+    expect(headcountOf(data.headcounts, "Ben")).toBe(1);
     expect(hasCostsDone(data, "Cem")).toBe(true);
     expect(hasCostsDone(withCostsDone(data, "CEM", false), "cem")).toBe(false);
     expect(withCostsDone(withCostsDone(data, "Ben", true), "ben", true).costsDone).toEqual([

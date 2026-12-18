@@ -1,4 +1,4 @@
-import { Minus, Plus, UserPlus } from "lucide-react";
+import { Minus, Plus, UserPlus, Users } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
 
 import { EuroInput, NamePicker, Segmented } from "@/components/mitbring/fields";
@@ -7,11 +7,12 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { Expense, ExpenseInput, SplitType } from "@/lib/mitbring-api";
+import type { Expense, ExpenseInput, Headcount, SplitType } from "@/lib/mitbring-api";
 import {
   centsToInput,
   computeSplits,
   formatEuro,
+  headcountOf,
   MAX_SHARES,
   parseEuro,
   todayIso,
@@ -38,10 +39,29 @@ const SPLIT_OPTIONS = [
 
 const k = (name: string) => name.trim().toLocaleLowerCase("de");
 
+/** A name, with "×2" when the person pays for more than themselves. */
+function PersonName({ name, count }: { name: string; count: number }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span className="min-w-0 truncate font-semibold">{name}</span>
+      {count > 1 && (
+        <span
+          className="shrink-0 rounded-full bg-accent px-2 py-0.5 text-xs font-semibold text-accent-foreground tabular-nums"
+          title={`zahlt für ${count} Personen`}
+        >
+          ×{count}
+          <span className="sr-only"> – zahlt für {count} Personen</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function ExpenseForm({
   initial,
   draft,
   names,
+  headcounts,
   me,
   isAdmin,
   linkOptions,
@@ -51,6 +71,8 @@ export function ExpenseForm({
   initial?: Expense;
   draft?: ExpenseDraft | null;
   names: string[];
+  /** Who pays for more than themselves here; their default share is that number. */
+  headcounts: Headcount[];
   me: string;
   /** Only the admin may enter what someone else paid; guests always pay themselves. */
   isAdmin: boolean;
@@ -78,8 +100,6 @@ export function ExpenseForm({
   const paidBy = isAdmin ? chosenPayer : me;
   const [date, setDate] = useState(initial?.date || todayIso());
   const [note, setNote] = useState(initial?.note ?? "");
-  const [splitType, setSplitType] = useState<SplitType>(initial?.splitType ?? "equal");
-
   // Everyone who can take part: the list's names, me, and whoever is in the expense.
   const [people, setPeople] = useState<string[]>(() => {
     const seen = new Map<string, string>();
@@ -88,6 +108,12 @@ export function ExpenseForm({
     }
     return [...seen.values()];
   });
+  const countOf = (name: string) => headcountOf(headcounts, name);
+  const multi = people.filter((p) => countOf(p) > 1);
+  // Someone pays for more than one: a new expense starts "by shares" with their number.
+  const [splitType, setSplitType] = useState<SplitType>(
+    initial?.splitType ?? (multi.length > 0 ? "shares" : "equal"),
+  );
   const [included, setIncluded] = useState<Set<string>>(
     () => new Set((initial ? initial.splits.map((s) => s.name) : people).map(k)),
   );
@@ -99,7 +125,7 @@ export function ExpenseForm({
   const [shares, setShares] = useState<Record<string, number>>(() =>
     initial?.splitType === "shares"
       ? Object.fromEntries(initial.splits.map((s) => [k(s.name), s.shares ?? 1]))
-      : Object.fromEntries(people.map((p) => [k(p), 1])),
+      : Object.fromEntries(people.map((p) => [k(p), countOf(p)])),
   );
   const [newPerson, setNewPerson] = useState("");
 
@@ -123,7 +149,7 @@ export function ExpenseForm({
     if (!n) return;
     if (!people.some((p) => k(p) === k(n))) setPeople([...people, n]);
     setIncluded(new Set([...included, k(n)]));
-    setShares({ ...shares, [k(n)]: shares[k(n)] || 1 });
+    setShares({ ...shares, [k(n)]: shares[k(n)] || countOf(n) });
     setNewPerson("");
   };
 
@@ -261,6 +287,19 @@ export function ExpenseForm({
               ? "Trag für jede Person den genauen Betrag ein."
               : "Mehr Anteile zahlen mehr – z. B. 2 für ein Paar, 0 für „nicht dabei“."}
         </p>
+        {multi.length > 0 && (
+          <p className="flex items-start gap-2 rounded-2xl bg-accent px-3 py-2 text-sm text-accent-foreground">
+            <Users className="mt-0.5 size-4 shrink-0" />
+            <span>
+              {multi.map((p) => `${p} zahlt für ${countOf(p)}`).join(", ")}
+              {splitType === "shares"
+                ? " – ist schon bei den Anteilen eingestellt."
+                : splitType === "equal"
+                  ? ". Bei „Gleich“ zählt jede Person nur einfach – dafür „Anteile“ wählen."
+                  : "."}
+            </span>
+          </p>
+        )}
 
         <ul className="space-y-1.5">
           {people.map((p) => {
@@ -282,10 +321,10 @@ export function ExpenseForm({
                       }}
                       className="size-6 rounded-md"
                     />
-                    <span className="min-w-0 truncate font-semibold">{p}</span>
+                    <PersonName name={p} count={countOf(p)} />
                   </label>
                 ) : (
-                  <span className="min-w-0 truncate font-semibold">{p}</span>
+                  <PersonName name={p} count={countOf(p)} />
                 )}
 
                 {splitType === "exact" ? (

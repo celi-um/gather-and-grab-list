@@ -16,6 +16,12 @@ import type {
 
 export const MAX_CENTS = 10_000_000; // 100.000 €
 export const MAX_SHARES = 99;
+/** At most this many people one person pays for in a list (Code.gs has the same cap). */
+export const MAX_HEADCOUNT = 10;
+
+/** How many people someone pays for in this list (e.g. 2 with a partner); 1 if not set. */
+export const headcountOf = (headcounts: { name: string; count: number }[], name: string) =>
+  headcounts.find((h) => sameName(h.name, name))?.count ?? 1;
 export const PAYMENT_METHODS: PaymentMethod[] = ["PayPal", "Bar", "Überweisung", "Sonstiges"];
 
 export const MODE_LABELS: Record<ListMode, string> = {
