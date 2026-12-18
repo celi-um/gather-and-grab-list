@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
   CalendarDays,
@@ -84,7 +84,7 @@ import {
   type Claim,
   type Item,
 } from "@/lib/mitbring-api";
-import { knownNames } from "@/lib/split-logic";
+import { knownNames, renamedTo } from "@/lib/split-logic";
 import {
   ADMIN_KEY_STORAGE,
   NAME_STORAGE,
@@ -115,7 +115,11 @@ type NewItem = {
   claim: { name: string; qty: number } | null;
 };
 
-export function GuestList({ listId }: { listId: string }) {
+/** invitedAs: the name from a personal invitation (?fuer=), read once and then removed. */
+export function GuestList({ listId, invitedAs }: { listId: string; invitedAs?: string }) {
+  const navigate = useNavigate();
+  // A personal link for someone else than the name on this device: ask who is here.
+  const [invitePrompt, setInvitePrompt] = useState<string | null>(null);
   const [adminKey, setAdminKey] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [filter, setFilterState] = useState<Filter>("all");
@@ -159,7 +163,33 @@ export function GuestList({ listId }: { listId: string }) {
     setName(next);
   };
 
+  useEffect(() => {
+    if (invitedAs === undefined) return;
+    // Out of the address at once: guests re-share the link, and it must stay neutral.
+    void navigate({ to: "/", search: { list: listId }, replace: true });
+    const invited = invitedAs.trim().slice(0, 60);
+    if (!invited) return;
+    const stored = (readStored(NAME_STORAGE) ?? "").trim();
+    if (stored && !sameName(stored, invited)) {
+      setInvitePrompt(invited);
+      return;
+    }
+    writeStored(NAME_STORAGE, invited);
+    setName(invited);
+  }, [invitedAs, listId, navigate]);
+
   const query = useList(listId);
+
+  // The admin renamed this person: follow, so new entries land under the new name.
+  const renames = query.data?.renames;
+  useEffect(() => {
+    if (!renames || !name) return;
+    const next = renamedTo(renames, name);
+    if (!next) return;
+    writeStored(NAME_STORAGE, next);
+    setName(next);
+    toast.info(`Dein Name heißt jetzt „${next}“`);
+  }, [renames, name]);
 
   const toggle = useListMutation(listId, {
     mutationFn: toggleBought,
@@ -671,6 +701,29 @@ export function GuestList({ listId }: { listId: string }) {
           )}
         </DrawerContent>
       </Drawer>
+
+      <AlertDialog open={!!invitePrompt} onOpenChange={(o) => !o && setInvitePrompt(null)}>
+        <AlertDialogContent className="max-w-sm rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Bist du {invitePrompt}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Diese Einladung ist für {invitePrompt}. Auf diesem Gerät bist du als {name}{" "}
+              eingetragen.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2">
+            <AlertDialogCancel className="h-12 rounded-xl text-base">
+              Nein, ich bin {name}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="h-12 rounded-xl text-base"
+              onClick={() => invitePrompt && saveName(invitePrompt)}
+            >
+              Ja, ich bin {invitePrompt}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={!!costPrompt} onOpenChange={(o) => !o && setCostPrompt(null)}>
         <AlertDialogContent className="max-w-sm rounded-3xl">

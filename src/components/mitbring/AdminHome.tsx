@@ -24,8 +24,8 @@ import {
 } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { formatDate, inviteText } from "@/lib/list-logic";
-import { copyText } from "@/lib/clipboard";
+import { formatDate } from "@/lib/list-logic";
+import { InviteDrawer, PeopleTab } from "@/components/mitbring/People";
 import {
   ApiError,
   createList,
@@ -55,7 +55,13 @@ import {
 } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 
-type AdminTab = "lists" | "log";
+type AdminTab = "lists" | "people" | "log";
+const ADMIN_TABS = [
+  { label: "Listen", value: "lists" },
+  { label: "Personen", value: "people" },
+  { label: "Verlauf", value: "log" },
+] as const;
+const isAdminTab = (v: string | null): v is AdminTab => ADMIN_TABS.some((t) => t.value === v);
 
 const MODE_OPTIONS = [
   { value: "both", label: "Beides" },
@@ -191,7 +197,7 @@ function Overview({
   useEffect(() => {
     // The tab picked before a reload, in this browser tab only.
     const stored = readSession(ADMIN_TAB_STORAGE);
-    if (stored === "lists" || stored === "log") setTabState(stored);
+    if (isAdminTab(stored)) setTabState(stored);
     // Stale-while-revalidate: the lists from the last visit show at once.
     const key = ["adminLists", adminKey];
     if (queryClient.getQueryData(key)) return;
@@ -240,12 +246,7 @@ function Overview({
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 
-  const copyInvite = async (list: ListInfo) => {
-    const url = `${window.location.origin}/?list=${encodeURIComponent(list.listId)}`;
-    const ok = await copyText(inviteText(list.title, list.date, url));
-    if (ok) toast.success("Einladung kopiert – jetzt in WhatsApp einfügen");
-    else toast.error("Kopieren hat nicht geklappt");
-  };
+  const [inviteFor, setInviteFor] = useState<ListInfo | null>(null);
 
   return (
     <>
@@ -267,13 +268,8 @@ function Overview({
         </div>
       </header>
 
-      <div className="mt-5 grid grid-cols-2 gap-1 rounded-2xl bg-secondary p-1">
-        {(
-          [
-            { label: "Listen", value: "lists" },
-            { label: "Verlauf", value: "log" },
-          ] as const
-        ).map((t) => (
+      <div className="mt-5 grid grid-cols-3 gap-1 rounded-2xl bg-secondary p-1">
+        {ADMIN_TABS.map((t) => (
           <button
             key={t.value}
             type="button"
@@ -291,15 +287,19 @@ function Overview({
 
       {tab === "log" ? (
         <ActivityLog adminKey={adminKey} lists={query.data ?? []} />
+      ) : tab === "people" ? (
+        <PeopleTab adminKey={adminKey} lists={query.data ?? []} />
       ) : (
         <ListsTab
           query={query}
           rejected={rejected}
           onCreate={() => setCreateOpen(true)}
-          onCopy={copyInvite}
+          onCopy={setInviteFor}
           onMode={(listId, mode) => changeMode.mutate({ listId, mode })}
         />
       )}
+
+      <InviteDrawer adminKey={adminKey} list={inviteFor} onClose={() => setInviteFor(null)} />
 
       <Drawer open={createOpen} onOpenChange={setCreateOpen} shouldScaleBackground={false}>
         <DrawerContent className="mx-auto max-h-[92dvh] max-w-xl rounded-t-3xl">

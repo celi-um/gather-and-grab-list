@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { maxClaimQty, withClaimPatch } from "@/lib/list-logic";
+import { inviteText, inviteUrl, maxClaimQty, withClaimPatch } from "@/lib/list-logic";
 import type { Expense, Item, ListData, Payment } from "@/lib/mitbring-api";
 import {
   balanceOf,
@@ -12,12 +12,16 @@ import {
   formatEuro,
   knownNames,
   linkableClaims,
+  linkFor,
   parseEuro,
   paypalUrl,
   paypalUser,
+  renamedTo,
+  requestFor,
   settleText,
   simplifyDebts,
   withPaypalLink,
+  withPaypalRequest,
 } from "@/lib/split-logic";
 
 const expense = (paidBy: string, splits: [string, number][], extra: Partial<Expense> = {}) =>
@@ -248,13 +252,37 @@ describe("PackSplit – Rechte und Verknüpfungen", () => {
       expenses: [expense("Cem", [["Dana", 100]])],
       payments: [],
       paypalLinks: [],
+      members: ["Emil", "ben"],
+      renames: [],
     };
-    expect(knownNames(data, "ANNA")).toEqual(["ANNA", "Ben", "Cem", "Dana"]);
+    expect(knownNames(data, "ANNA")).toEqual(["ANNA", "Ben", "Cem", "Dana", "Emil"]);
     expect(withPaypalLink(data, "Ben", "https://paypal.me/ben").paypalLinks).toHaveLength(1);
-    expect(
-      withPaypalLink({ ...data, paypalLinks: [{ name: "ben", paypalLink: "x" }] }, "Ben", "")
-        .paypalLinks,
-    ).toHaveLength(0);
+    const withBen = { ...data, paypalLinks: [{ name: "ben", paypalLink: "x", paypalRequest: "" }] };
+    expect(withPaypalLink(withBen, "Ben", "").paypalLinks).toHaveLength(0);
+
+    // A guest's change waits for the admin; the old link keeps working until then.
+    const asked = withPaypalRequest(withBen, "Ben", "y");
+    expect(asked.paypalLinks).toEqual([{ name: "ben", paypalLink: "x", paypalRequest: "y" }]);
+    expect(requestFor(asked.paypalLinks, "BEN")).toBe("y");
+    expect(linkFor(asked.paypalLinks, "Ben")).toBe("x");
+    expect(requestFor(withPaypalRequest(asked, "Ben", "").paypalLinks, "Ben")).toBe("");
+  });
+
+  it("übernimmt eine Umbenennung durch den Admin, aber nicht die eigene Schreibweise", () => {
+    const renames = [{ from: "Anna", to: "Anna K." }];
+    expect(renamedTo(renames, "anna")).toBe("Anna K.");
+    expect(renamedTo(renames, "Anna K.")).toBeNull();
+    expect(renamedTo(renames, "Ben")).toBeNull();
+    expect(renamedTo([{ from: "anna", to: "Anna" }], "anna")).toBeNull();
+  });
+
+  it("baut persönliche und Gruppen-Einladungen", () => {
+    expect(inviteUrl("https://x.dev", "ab 1")).toBe("https://x.dev/?list=ab%201");
+    expect(inviteUrl("https://x.dev", "ab", " Anna K. ")).toBe(
+      "https://x.dev/?list=ab&fuer=Anna%20K.",
+    );
+    expect(inviteText("Party", "", "u", "Anna")).toMatch(/^Hallo Anna! 🎉/);
+    expect(inviteText("Party", "", "u")).toMatch(/^Hallo! 🎉/);
   });
 
   it("lässt den Admin Mengen nur bis zur benötigten Stückzahl anpassen", () => {

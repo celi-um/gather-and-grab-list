@@ -75,6 +75,8 @@ import {
   knownNames,
   linkableClaims,
   linkFor,
+  requestFor,
+  withPaypalRequest,
   paypalUrl,
   paypalUser,
   settleText,
@@ -197,11 +199,28 @@ export function PackSplit({
     patch: (d, { paymentId }) => withoutPayment(d, paymentId),
     success: () => "Zahlung gelöscht",
   });
+  // set: own first link, or the admin; request: a guest's change waits for the admin.
   const saveLink = useListMutation(listId, {
-    mutationFn: ({ link, by }: { link: string; by: Actor }) =>
-      savePaypalLink({ listId, name: by.actorName, paypalLink: link, ...by }),
-    patch: (d, { link, by }) => withPaypalLink(d, by.actorName, link),
-    success: ({ link }) => (link ? "PayPal-Link gespeichert" : "PayPal-Link entfernt"),
+    mutationFn: ({ link, by, mode }: { link: string; by: Actor; mode: LinkMode }) =>
+      savePaypalLink({
+        listId,
+        name: by.actorName,
+        paypalLink: link,
+        ...(mode === "cancel" ? { cancelRequest: true } : {}),
+        ...by,
+      }),
+    patch: (d, { link, by, mode }) =>
+      mode === "set"
+        ? withPaypalLink(d, by.actorName, link)
+        : withPaypalRequest(d, by.actorName, mode === "request" ? link : ""),
+    success: ({ link, mode }) =>
+      mode === "request"
+        ? "Änderung beantragt – der Admin schaut sie sich an"
+        : mode === "cancel"
+          ? "Antrag zurückgezogen"
+          : link
+            ? "PayPal-Link gespeichert"
+            : "PayPal-Link entfernt",
   });
   const settle = useListMutation(listId, {
     mutationFn: ({ reopen, by }: { reopen: boolean; by: Actor }) =>
@@ -336,7 +355,7 @@ export function PackSplit({
           onCopy={copySettle}
           onRecord={recordPayment}
           onOpenPayment={setPaymentInitial}
-          onSaveLink={(link) => saveLink.mutate({ link, by: actor })}
+          onSaveLink={(link, mode) => saveLink.mutate({ link, by: actor, mode })}
           onSettle={() => setSettleConfirm(true)}
         />
       )}
@@ -537,7 +556,7 @@ function SettleTab({
   onCopy: () => void;
   onRecord: (p: PaymentInput) => void;
   onOpenPayment: (p: Partial<PaymentInput>) => void;
-  onSaveLink: (link: string) => void;
+  onSaveLink: (link: string, mode: LinkMode) => void;
   onSettle: () => void;
 }) {
   const nothingYet = data.expenses.length === 0 && data.payments.length === 0;
@@ -618,8 +637,10 @@ function SettleTab({
 
       {name && (
         <PaypalCard
-          key={linkFor(data.paypalLinks, name)}
+          key={`${linkFor(data.paypalLinks, name)}|${requestFor(data.paypalLinks, name)}`}
           link={linkFor(data.paypalLinks, name)}
+          request={requestFor(data.paypalLinks, name)}
+          isAdmin={isAdmin}
           onSave={onSaveLink}
         />
       )}
@@ -735,17 +756,35 @@ function TransferCard({
   );
 }
 
-function PaypalCard({ link, onSave }: { link: string; onSave: (link: string) => void }) {
+type LinkMode = "set" | "request" | "cancel";
+
+/**
+ * The link counts in every list. A guest sets it once; a later change is a request the admin
+ * approves, so nobody can redirect payments under someone else's name. The admin changes it freely.
+ */
+function PaypalCard({
+  link,
+  request,
+  isAdmin,
+  onSave,
+}: {
+  link: string;
+  request: string;
+  isAdmin: boolean;
+  onSave: (link: string, mode: LinkMode) => void;
+}) {
   const [editing, setEditing] = useState(!link);
   const [draft, setDraft] = useState(link);
   const invalid = draft.trim() !== "" && !paypalUser(draft);
+  const asks = !!link && !isAdmin;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const user = paypalUser(draft);
     if (!user) return;
-    onSave(`https://paypal.me/${user}`);
+    const next = `https://paypal.me/${user}`;
     setEditing(false);
+    if (next !== link) onSave(next, asks ? "request" : "set");
   };
 
   return (
@@ -753,6 +792,28 @@ function PaypalCard({ link, onSave }: { link: string; onSave: (link: string) => 
       <p className="flex items-center gap-2 font-semibold">
         <Link2 className="size-4" /> Dein PayPal.me-Link
       </p>
+      <p className="mt-0.5 text-sm text-muted-foreground">
+        {isAdmin
+          ? "Gilt in allen Listen."
+          : link
+            ? "Gilt in allen Listen. Ändern kannst du ihn über einen Antrag an den Admin."
+            : "Gilt in allen Listen. Danach ändert ihn nur noch der Admin – auf deinen Antrag."}
+      </p>
+      {request && !editing && (
+        <div className="mt-2 rounded-2xl bg-accent p-3 text-sm text-accent-foreground">
+          <p>
+            Änderung beantragt: <strong>{request.replace(/^https:\/\//, "")}</strong> – wartet auf
+            den Admin.
+          </p>
+          <button
+            type="button"
+            onClick={() => onSave("", "cancel")}
+            className="mt-1 h-9 rounded-lg font-semibold text-brand"
+          >
+            Antrag zurückziehen
+          </button>
+        </div>
+      )}
       {editing ? (
         <form onSubmit={submit} className="mt-2 space-y-1.5">
           <Label htmlFor="paypal-link" className="sr-only">
@@ -774,14 +835,25 @@ function PaypalCard({ link, onSave }: { link: string; onSave: (link: string) => 
               disabled={!paypalUser(draft)}
               className="h-12 rounded-xl px-4 text-base font-semibold"
             >
-              Speichern
+              {asks ? "Beantragen" : "Speichern"}
             </Button>
           </div>
           <p className={cn("text-sm", invalid ? "text-destructive" : "text-muted-foreground")}>
             {invalid
               ? "Bitte so eingeben: paypal.me/deinname"
-              : "Dann können dir andere mit einem Tipp den richtigen Betrag schicken."}
+              : asks
+                ? "Der Admin bestätigt die Änderung; bis dahin gilt der bisherige Link."
+                : "Dann können dir andere mit einem Tipp den richtigen Betrag schicken."}
           </p>
+          {link && (
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="h-10 rounded-lg text-sm font-semibold text-muted-foreground"
+            >
+              Abbrechen
+            </button>
+          )}
         </form>
       ) : (
         <div className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
@@ -789,23 +861,27 @@ function PaypalCard({ link, onSave }: { link: string; onSave: (link: string) => 
             {link.replace(/^https:\/\//, "")}
           </p>
           <div className="flex shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setDraft(link);
-                setEditing(true);
-              }}
-              className="h-11 rounded-xl px-3 text-sm font-semibold text-brand active:bg-accent"
-            >
-              Ändern
-            </button>
-            <button
-              type="button"
-              onClick={() => onSave("")}
-              className="h-11 rounded-xl px-3 text-sm font-semibold text-muted-foreground active:bg-accent"
-            >
-              Entfernen
-            </button>
+            {(isAdmin || !request) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(link);
+                  setEditing(true);
+                }}
+                className="h-11 rounded-xl px-3 text-sm font-semibold text-brand active:bg-accent"
+              >
+                {asks ? "Änderung beantragen" : "Ändern"}
+              </button>
+            )}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => onSave("", "set")}
+                className="h-11 rounded-xl px-3 text-sm font-semibold text-muted-foreground active:bg-accent"
+              >
+                Entfernen
+              </button>
+            )}
           </div>
         </div>
       )}

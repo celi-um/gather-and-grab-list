@@ -129,9 +129,17 @@ export function formatDate(date: string): string {
   return d;
 }
 
-export function inviteText(title: string, date: string, url: string): string {
+/** With a name it is a personal invitation: the link fills in the guest's name. */
+export function inviteText(title: string, date: string, url: string, name = ""): string {
   const when = formatDate(date);
-  return `Hallo! 🎉 Für „${title}“${when ? ` am ${when}` : ""} gibt es eine Mitbringliste. Trag bitte hier ein, was du mitbringst:\n${url}`;
+  const hello = name.trim() ? `Hallo ${name.trim()}!` : "Hallo!";
+  return `${hello} 🎉 Für „${title}“${when ? ` am ${when}` : ""} gibt es eine Mitbringliste. Trag bitte hier ein, was du mitbringst:\n${url}`;
+}
+
+/** ?fuer= fills in the name once; the list page removes it again at once. */
+export function inviteUrl(origin: string, listId: string, name = ""): string {
+  const base = `${origin}/?list=${encodeURIComponent(listId)}`;
+  return name.trim() ? `${base}&fuer=${encodeURIComponent(name.trim())}` : base;
 }
 
 /** "Noch 1 von 5 offen": the rest is always neededQty minus all claimed pieces. */

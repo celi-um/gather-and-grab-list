@@ -6,6 +6,8 @@ import { GuestList } from "@/components/mitbring/GuestList";
 
 const searchSchema = z.object({
   list: z.string().optional(),
+  // Personal invitation: fills in the guest's name once, then GuestList removes it.
+  fuer: z.string().optional(),
 });
 
 const description =
@@ -29,6 +31,10 @@ export const Route = createFileRoute("/")({
 });
 
 function Index() {
-  const { list } = Route.useSearch();
-  return list ? <GuestList key={list} listId={list} /> : <AdminHome />;
+  const { list, fuer } = Route.useSearch();
+  return list ? (
+    <GuestList key={list} listId={list} {...(fuer !== undefined ? { invitedAs: fuer } : {})} />
+  ) : (
+    <AdminHome />
+  );
 }

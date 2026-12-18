@@ -10,7 +10,13 @@
  *   Verlauf            timestamp | listId | listTitle | action | actorName | isAdmin | details
  *   Ausgaben           expenseId | listId | title | amountCents | paidBy | splitType | splitsJson | date | note | linkedItemId | linkedClaimId | createdBy | createdAt
  *   Zahlungen          paymentId | listId | fromName | toName | amountCents | method | paidAt | note | createdBy | createdAt
- *   Teilnehmer_Links   listId | name | paypalLink | updatedAt
+ *   Personen           personId | name | paypalLink | paypalRequest | paypalRequestedAt | formerNames | createdAt | updatedAt
+ *   Listen_Teilnehmer  listId | personId | addedAt
+ *   Teilnehmer_Links   (alt, nur noch gelesen: wird beim ersten Anlegen von „Personen“ übernommen)
+ *
+ * Personen sind kleine Profile ohne Konto: erkannt am Namen, angelegt beim ersten Eintrag
+ * oder vom Admin. Ihr PayPal-Link gilt in allen Listen. Gäste setzen ihn einmal selbst,
+ * danach ändert ihn nur der Admin; Gäste können eine Änderung beantragen.
  *
  * Fehlende Blätter und Spalten legt das Skript selbst an; bestehende Daten bleiben unverändert.
  * Geldbeträge sind immer ganze Cent.
@@ -22,7 +28,8 @@ const OVERVIEW_HEADERS = ["listId", "title", "date", "sheetName", "createdAt", "
 const LOG_HEADERS = ["timestamp", "listId", "listTitle", "action", "actorName", "isAdmin", "details"];
 const EXPENSE_HEADERS = ["expenseId", "listId", "title", "amountCents", "paidBy", "splitType", "splitsJson", "date", "note", "linkedItemId", "linkedClaimId", "createdBy", "createdAt"];
 const PAYMENT_HEADERS = ["paymentId", "listId", "fromName", "toName", "amountCents", "method", "paidAt", "note", "createdBy", "createdAt"];
-const LINK_HEADERS = ["listId", "name", "paypalLink", "updatedAt"];
+const PERSON_HEADERS = ["personId", "name", "paypalLink", "paypalRequest", "paypalRequestedAt", "formerNames", "createdAt", "updatedAt"];
+const MEMBER_HEADERS = ["listId", "personId", "addedAt"];
 
 const LIST_MODES = ["both", "potluck", "splitwise"];
 const SPLIT_TYPES = ["equal", "exact", "shares"];
@@ -319,7 +326,6 @@ function readFinance(ss, listId) {
   const id = String(listId);
   const exp = getSheetIfExists(ss, "Ausgaben");
   const pay = getSheetIfExists(ss, "Zahlungen");
-  const links = getSheetIfExists(ss, "Teilnehmer_Links");
 
   const expenses = exp ? readRecords(exp.sheet).filter((r) => String(r.listId) === id).map((r) => ({
     expenseId: String(r.expenseId || ""),
@@ -348,15 +354,364 @@ function readFinance(ss, listId) {
     createdAt: isoStr(r.createdAt)
   })) : [];
 
-  const paypalLinks = links ? readRecords(links.sheet)
-    .filter((r) => String(r.listId) === id && String(r.paypalLink || "") !== "")
-    .map((r) => ({ name: String(r.name || ""), paypalLink: String(r.paypalLink || "") })) : [];
-
-  return { expenses: expenses, payments: payments, paypalLinks: paypalLinks };
+  return { expenses: expenses, payments: payments };
 }
 
 function findRecord(sheet, idColumn, id, listId) {
   return readRecords(sheet).find((r) => String(r[idColumn]) === String(id) && String(r.listId) === String(listId)) || null;
+}
+
+// ---------------------------------------------------------------------------
+// Personen (kleine Profile ohne Konto)
+
+/**
+ * Personen und Listen-Zuordnungen. Gibt es das Blatt „Personen“ noch nicht, werden alle
+ * Namen aus den bestehenden Listen übernommen. Nur unter LockService aufrufen.
+ */
+function getPeople(ss) {
+  const existed = !!ss.getSheetByName("Personen");
+  const p = getSheetWithHeaders(ss, "Personen", PERSON_HEADERS);
+  const m = getSheetWithHeaders(ss, "Listen_Teilnehmer", MEMBER_HEADERS);
+  const people = {
+    sheet: p.sheet,
+    col: p.col,
+    rows: readRecords(p.sheet),
+    memberSheet: m.sheet,
+    memberCol: m.col,
+    memberRows: readRecords(m.sheet)
+  };
+  if (!existed) migratePeople(ss, people);
+  return people;
+}
+
+/** Erst nach dem jetzigen Namen, dann nach früheren Namen (nach einer Umbenennung). */
+function findPerson(people, name) {
+  return people.rows.find((r) => sameName(r.name, name)) ||
+    people.rows.find((r) => parseJson(r.formerNames, []).some((n) => sameName(n, name))) ||
+    null;
+}
+
+function findPersonById(people, personId) {
+  return people.rows.find((r) => String(r.personId) === String(personId)) || null;
+}
+
+function isMember(people, listId, personId) {
+  return people.memberRows.some((r) => String(r.listId) === String(listId) && String(r.personId) === String(personId));
+}
+
+function addMember(people, listId, personId) {
+  if (isMember(people, listId, personId)) return false;
+  const rec = { listId: String(listId), personId: String(personId), addedAt: new Date().toISOString() };
+  appendRecord(people.memberSheet, people.memberCol, rec);
+  rec._row = people.memberSheet.getLastRow();
+  people.memberRows.push(rec);
+  return true;
+}
+
+/** Löscht Zeilen von unten nach oben, damit sich die Nummern nicht verschieben. */
+function deleteRows(sheet, rows) {
+  rows.map((r) => r._row).sort((a, b) => b - a).forEach((row) => sheet.deleteRow(row));
+}
+
+/** Person zum Namen holen oder anlegen; mit listId auch der Liste zuordnen. */
+function ensurePerson(people, name, listId) {
+  const clean = cleanName(name);
+  if (!clean) return null;
+  let rec = findPerson(people, clean);
+  if (!rec) {
+    const now = new Date().toISOString();
+    rec = {
+      personId: Utilities.getUuid().slice(0, 8),
+      name: clean,
+      paypalLink: "",
+      paypalRequest: "",
+      paypalRequestedAt: "",
+      formerNames: "[]",
+      createdAt: now,
+      updatedAt: now
+    };
+    appendRecord(people.sheet, people.col, rec);
+    rec._row = people.sheet.getLastRow();
+    people.rows.push(rec);
+  }
+  if (listId) addMember(people, listId, rec.personId);
+  return rec;
+}
+
+function personJson(people, r) {
+  return {
+    personId: String(r.personId),
+    name: String(r.name || ""),
+    paypalLink: String(r.paypalLink || ""),
+    paypalRequest: String(r.paypalRequest || ""),
+    paypalRequestedAt: isoStr(r.paypalRequestedAt),
+    listIds: people.memberRows
+      .filter((m) => String(m.personId) === String(r.personId))
+      .map((m) => String(m.listId))
+  };
+}
+
+/** Einmalig: alle Namen aus den bisherigen Listen werden Personen, alte PayPal-Links wandern mit. */
+function migratePeople(ss, people) {
+  const lists = readRecords(getSheetWithHeaders(ss, "Listen_Uebersicht", OVERVIEW_HEADERS).sheet);
+  const rowsOf = (name) => {
+    const s = getSheetIfExists(ss, name);
+    return s ? readRecords(s.sheet) : [];
+  };
+  const expenses = rowsOf("Ausgaben");
+  const payments = rowsOf("Zahlungen");
+  const links = rowsOf("Teilnehmer_Links");
+
+  lists.forEach((l) => {
+    const id = String(l.listId || "");
+    if (!id) return;
+    const names = [];
+    const sheet = ss.getSheetByName(String(l.sheetName || ""));
+    if (sheet) {
+      const data = sheet.getDataRange().getValues();
+      for (let i = 1; i < data.length; i++) {
+        names.push(data[i][7]);
+        parseJson(data[i][6], []).forEach((c) => names.push(c && c.name));
+      }
+    }
+    expenses.filter((r) => String(r.listId) === id).forEach((r) => {
+      names.push(r.paidBy);
+      parseJson(r.splitsJson, []).forEach((s) => names.push(s && s.name));
+    });
+    payments.filter((r) => String(r.listId) === id).forEach((r) => {
+      names.push(r.fromName);
+      names.push(r.toName);
+    });
+    links.filter((r) => String(r.listId) === id).forEach((r) => names.push(r.name));
+    names.forEach((n) => ensurePerson(people, n, id));
+  });
+
+  // Gab es für einen Namen mehrere Links, gilt der zuletzt gespeicherte.
+  links
+    .filter((r) => String(r.paypalLink || "") !== "")
+    .sort((a, b) => isoStr(a.updatedAt).localeCompare(isoStr(b.updatedAt)))
+    .forEach((r) => {
+      const p = findPerson(people, r.name);
+      if (!p) return;
+      p.paypalLink = String(r.paypalLink);
+      updateRecord(people.sheet, people.col, p._row, { paypalLink: p.paypalLink });
+    });
+}
+
+/** Für die Gäste-Ansicht einer Liste: nur lesen, ohne Lock. null = noch keine Personen. */
+function readPeopleForList(ss, listId) {
+  const p = getSheetIfExists(ss, "Personen");
+  if (!p) return null;
+  const m = getSheetIfExists(ss, "Listen_Teilnehmer");
+  const ids = m ? readRecords(m.sheet).filter((r) => String(r.listId) === String(listId)).map((r) => String(r.personId)) : [];
+  const members = readRecords(p.sheet).filter((r) => ids.indexOf(String(r.personId)) !== -1);
+  const renames = [];
+  members.forEach((r) => {
+    parseJson(r.formerNames, []).forEach((old) => renames.push({ from: String(old), to: String(r.name) }));
+  });
+  return {
+    members: members.map((r) => String(r.name || "")).filter(Boolean),
+    paypalLinks: members
+      .filter((r) => r.paypalLink || r.paypalRequest)
+      .map((r) => ({ name: String(r.name), paypalLink: String(r.paypalLink || ""), paypalRequest: String(r.paypalRequest || "") })),
+    renames: renames
+  };
+}
+
+/** Bisherige PayPal-Links pro Liste, solange es noch keine Personen gibt. */
+function readLegacyLinks(ss, listId) {
+  const links = getSheetIfExists(ss, "Teilnehmer_Links");
+  return links ? readRecords(links.sheet)
+    .filter((r) => String(r.listId) === String(listId) && String(r.paypalLink || "") !== "")
+    .map((r) => ({ name: String(r.name || ""), paypalLink: String(r.paypalLink || ""), paypalRequest: "" })) : [];
+}
+
+/** Ein neuer Name gilt überall: Mitbring-Einträge, Ausgaben, Aufteilungen, Zahlungen. Der Verlauf bleibt. */
+function renameEverywhere(ss, from, to) {
+  const swap = (n) => (sameName(n, from) ? to : n);
+  let changes = 0;
+
+  readRecords(getSheetWithHeaders(ss, "Listen_Uebersicht", OVERVIEW_HEADERS).sheet).forEach((l) => {
+    const sheet = ss.getSheetByName(String(l.sheetName || ""));
+    if (!sheet || sheet.getLastRow() < 2) return;
+    // Spalten 5–8: Benoetigt | Mitgebracht_Uebersicht | claimsJson | createdBy
+    const range = sheet.getRange(2, 5, sheet.getLastRow() - 1, 4);
+    const values = range.getValues();
+    let changed = false;
+    values.forEach((row) => {
+      const claims = parseJson(row[2], []);
+      let rowChanged = false;
+      claims.forEach((c) => {
+        if (c && sameName(c.name, from)) {
+          c.name = to;
+          rowChanged = true;
+        }
+      });
+      if (rowChanged) {
+        row[2] = JSON.stringify(claims);
+        row[1] = claimSummary(Number(row[0]) || 1, claims);
+      }
+      if (sameName(row[3], from)) {
+        row[3] = to;
+        rowChanged = true;
+      }
+      if (rowChanged) {
+        changed = true;
+        changes++;
+      }
+    });
+    if (changed) range.setValues(values);
+  });
+
+  const renameIn = (sheetName, plain, jsonCols) => {
+    const s = getSheetIfExists(ss, sheetName);
+    if (!s || s.sheet.getLastRow() < 2) return;
+    const width = s.sheet.getLastColumn();
+    const range = s.sheet.getRange(2, 1, s.sheet.getLastRow() - 1, width);
+    const values = range.getValues();
+    let changed = false;
+    values.forEach((row) => {
+      let rowChanged = false;
+      plain.forEach((name) => {
+        const i = s.col[name] - 1;
+        if (s.col[name] && sameName(row[i], from)) {
+          row[i] = to;
+          rowChanged = true;
+        }
+      });
+      jsonCols.forEach((name) => {
+        const i = s.col[name] - 1;
+        if (!s.col[name]) return;
+        const list = parseJson(row[i], []);
+        if (!Array.isArray(list) || !list.some((x) => x && sameName(x.name, from))) return;
+        row[i] = JSON.stringify(list.map((x) => (x && sameName(x.name, from) ? Object.assign({}, x, { name: swap(x.name) }) : x)));
+        rowChanged = true;
+      });
+      if (rowChanged) {
+        changed = true;
+        changes++;
+      }
+    });
+    if (changed) range.setValues(values);
+  };
+  renameIn("Ausgaben", ["paidBy", "createdBy"], ["splitsJson"]);
+  renameIn("Zahlungen", ["fromName", "toName", "createdBy"], []);
+  return changes;
+}
+
+/** Admin: Personen verwalten. Gibt eine Antwort zurück oder null, wenn es keine Personen-Aktion ist. */
+function handlePeopleAction(ss, overview, ocol, action, body, isAdmin) {
+  const actions = ["addPerson", "updatePerson", "deletePerson", "setMembership", "resolvePaypalRequest"];
+  if (actions.indexOf(action) === -1) return null;
+  if (!isAdmin) return jsonResponse({ error: "Falsches Admin-Passwort" });
+
+  const people = getPeople(ss);
+  const actorName = cleanName(body.actorName) || "Admin";
+  const logPeople = (logAction, details, listInfo) => appendLog(ss, {
+    listId: listInfo ? listInfo.listId : "",
+    listTitle: listInfo ? listInfo.title : "",
+    action: logAction,
+    actorName: actorName,
+    isAdmin: true,
+    details: details
+  });
+  const linkFrom = (raw) => {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const user = paypalUser(s);
+    return user ? "https://paypal.me/" + user : null;
+  };
+
+  if (action === "addPerson") {
+    const name = cleanName(body.name);
+    if (!name) return jsonResponse({ error: "Bitte einen Namen angeben." });
+    let listInfo = null;
+    if (body.listId) {
+      listInfo = findListById(overview, ocol, body.listId);
+      if (!listInfo) return jsonResponse({ error: "Liste nicht gefunden" });
+    }
+    const existed = !!findPerson(people, name);
+    const rec = ensurePerson(people, name, listInfo ? listInfo.listId : "");
+    if (body.paypalLink !== undefined && String(body.paypalLink).trim()) {
+      const link = linkFrom(body.paypalLink);
+      if (link === null) return jsonResponse({ error: "Das sieht nicht wie ein PayPal.me-Link aus (z. B. paypal.me/name)." });
+      rec.paypalLink = link;
+      updateRecord(people.sheet, people.col, rec._row, { paypalLink: link, updatedAt: new Date().toISOString() });
+    }
+    if (!existed) logPeople("Person angelegt", String(rec.name), listInfo);
+    else if (listInfo) logPeople("Person zur Liste hinzugefügt", String(rec.name), listInfo);
+    return jsonResponse({ success: true, existed: existed, person: personJson(people, rec) });
+  }
+
+  const rec = findPersonById(people, body.personId);
+  if (!rec) return jsonResponse({ error: "Person nicht gefunden" });
+  const now = new Date().toISOString();
+
+  if (action === "updatePerson") {
+    const fields = { updatedAt: now };
+    const oldName = String(rec.name || "");
+    let newName = oldName;
+    if (body.name !== undefined) {
+      newName = cleanName(body.name);
+      if (!newName) return jsonResponse({ error: "Bitte einen Namen angeben." });
+      const clash = people.rows.find((r) => r !== rec && sameName(r.name, newName));
+      if (clash) return jsonResponse({ error: "Es gibt schon eine Person namens „" + clash.name + "“." });
+      if (newName !== oldName) {
+        fields.name = newName;
+        const former = parseJson(rec.formerNames, []).filter((n) => !sameName(n, newName));
+        if (!sameName(oldName, newName) && !former.some((n) => sameName(n, oldName))) former.push(oldName);
+        fields.formerNames = JSON.stringify(former);
+      }
+    }
+    if (body.paypalLink !== undefined) {
+      const link = linkFrom(body.paypalLink);
+      if (link === null) return jsonResponse({ error: "Das sieht nicht wie ein PayPal.me-Link aus (z. B. paypal.me/name)." });
+      fields.paypalLink = link;
+      fields.paypalRequest = "";
+      fields.paypalRequestedAt = "";
+    }
+    updateRecord(people.sheet, people.col, rec._row, fields);
+    Object.assign(rec, fields);
+
+    let changes = 0;
+    if (newName !== oldName) changes = renameEverywhere(ss, oldName, newName);
+    const details = [];
+    if (newName !== oldName) details.push(oldName + " → " + newName + " (" + changes + " Einträge angepasst)");
+    if (fields.paypalLink !== undefined) details.push("PayPal: " + (fields.paypalLink || "entfernt"));
+    logPeople("Person geändert", details.join(" · ") || newName);
+    return jsonResponse({ success: true, person: personJson(people, rec), renamedEntries: changes });
+  }
+
+  if (action === "deletePerson") {
+    deleteRows(people.memberSheet, people.memberRows.filter((m) => String(m.personId) === String(rec.personId)));
+    people.sheet.deleteRow(rec._row);
+    logPeople("Person entfernt", String(rec.name) + " (Einträge bleiben erhalten)");
+    return jsonResponse({ success: true });
+  }
+
+  if (action === "setMembership") {
+    const listInfo = findListById(overview, ocol, body.listId);
+    if (!listInfo) return jsonResponse({ error: "Liste nicht gefunden" });
+    if (body.member) {
+      if (addMember(people, listInfo.listId, rec.personId)) logPeople("Person zur Liste hinzugefügt", String(rec.name), listInfo);
+    } else {
+      const rows = people.memberRows.filter((m) => String(m.personId) === String(rec.personId) && String(m.listId) === String(listInfo.listId));
+      if (rows.length) {
+        deleteRows(people.memberSheet, rows);
+        logPeople("Person aus Liste entfernt", String(rec.name), listInfo);
+      }
+    }
+    return jsonResponse({ success: true });
+  }
+
+  // resolvePaypalRequest
+  const requested = String(rec.paypalRequest || "");
+  if (!requested) return jsonResponse({ error: "Es gibt keine offene Änderung." });
+  const fields = { paypalRequest: "", paypalRequestedAt: "", updatedAt: now };
+  if (body.approve) fields.paypalLink = requested;
+  updateRecord(people.sheet, people.col, rec._row, fields);
+  logPeople(body.approve ? "PayPal-Änderung übernommen" : "PayPal-Änderung abgelehnt", String(rec.name) + ": " + requested);
+  return jsonResponse({ success: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -389,6 +744,21 @@ function doGet(e) {
       lists.push(json);
     }
     return jsonResponse({ lists: lists });
+  }
+
+  // Alle Personen mit ihren Listen (Admin). Beim ersten Mal werden sie angelegt: darum mit Lock.
+  if (action === "adminPeople") {
+    if (!isValidAdminKey(e.parameter.adminKey)) {
+      return jsonResponse({ error: "Falsches Admin-Passwort" });
+    }
+    const lock = LockService.getScriptLock();
+    lock.waitLock(20000);
+    try {
+      const people = getPeople(ss);
+      return jsonResponse({ people: people.rows.map((r) => personJson(people, r)) });
+    } finally {
+      lock.releaseLock();
+    }
   }
 
   // Änderungsverlauf für Admin laden
@@ -449,12 +819,15 @@ function doGet(e) {
   }
 
   const finance = readFinance(ss, listInfo.listId);
+  const people = readPeopleForList(ss, listInfo.listId);
   return jsonResponse({
     list: listJson(listInfo),
     items: items,
     expenses: finance.expenses,
     payments: finance.payments,
-    paypalLinks: finance.paypalLinks
+    paypalLinks: people ? people.paypalLinks : readLegacyLinks(ss, listInfo.listId),
+    members: people ? people.members : [],
+    renames: people ? people.renames : []
   });
 }
 
@@ -505,10 +878,23 @@ function doPost(e) {
       return jsonResponse({ success: true, listId: listId, sheetName: sheetName });
     }
 
+    const peopleResponse = handlePeopleAction(ss, overview, ocol, action, body, isAdmin);
+    if (peopleResponse) return peopleResponse;
+
     const listInfo = findListById(overview, ocol, body.listId);
     if (!listInfo) {
       return jsonResponse({ error: "Liste nicht gefunden" });
     }
+    // Wer etwas einträgt, wird Person dieser Liste. Ein Fehler hier darf den Eintrag nie verhindern.
+    let peopleCache = null;
+    const touchPeople = (names) => {
+      try {
+        peopleCache = peopleCache || getPeople(ss);
+        names.forEach((n) => ensurePerson(peopleCache, n, listInfo.listId));
+      } catch (err) {
+        console.error("Personen: " + err);
+      }
+    };
     const listSheet = ss.getSheetByName(listInfo.sheetName);
     const log = (logAction, actorName, details) => appendLog(ss, {
       listId: listInfo.listId,
@@ -536,6 +922,7 @@ function doPost(e) {
         createdBy
       ]);
 
+      touchPeople([createdBy]);
       log("Hinzugefügt", createdBy || "Gast", body.itemName + " (" + needed + "x, " + category + ")");
       return jsonResponse({ success: true, itemId: itemId });
     }
@@ -601,6 +988,7 @@ function doPost(e) {
           claims.push({ claimId: claimId, name: body.name, qty: addQty, note: body.note || "", bought: false });
 
           updateRowClaims(listSheet, i + 1, needed, claims);
+          touchPeople([body.name]);
 
           log("Übernommen", String(body.actorName || body.name || "Gast").trim(), itemName + ": " + addQty + "x von " + body.name);
           return jsonResponse({ success: true, claimId: claimId });
@@ -678,6 +1066,7 @@ function doPost(e) {
         claim.qty = newQty;
         if (body.note !== undefined) claim.note = cleanText(body.note, 120);
         updateRowClaims(listSheet, i + 1, needed, claims);
+        touchPeople([newName]);
 
         log("Eintrag angepasst", cleanName(body.actorName) || "Admin", itemName + ": " + before + " → " + newName + " " + newQty + "x");
         return jsonResponse({ success: true });
@@ -758,6 +1147,8 @@ function doPost(e) {
       } catch (err) {
         return jsonResponse({ error: err.message });
       }
+
+      touchPeople([paidBy].concat(splits.map((s) => s.name)));
 
       const fields = {
         title: title,
@@ -866,6 +1257,7 @@ function doPost(e) {
         createdBy: actor || fromName,
         createdAt: new Date().toISOString()
       });
+      touchPeople([fromName, toName]);
       log("Zahlung eingetragen", actor || fromName, fromName + " → " + toName + ": " + euro(amountCents) + " (" + method + ")");
       return jsonResponse({ success: true, paymentId: paymentId });
     }
@@ -882,26 +1274,43 @@ function doPost(e) {
       return jsonResponse({ success: true });
     }
 
+    // Der PayPal-Link gehört zur Person und gilt in allen Listen. Gäste setzen ihn einmal selbst;
+    // danach ändert ihn nur der Admin, Gäste beantragen eine Änderung. So kann niemand unter
+    // fremdem Namen Zahlungen auf sein Konto umleiten.
     if (action === "savePaypalLink") {
-      const links = getSheetWithHeaders(ss, "Teilnehmer_Links", LINK_HEADERS);
       const name = cleanName(body.name);
       if (!name) return jsonResponse({ error: "Bitte gib deinen Namen ein." });
-      // Nur für sich selbst: so kann niemand fremde Zahlungen auf sein Konto umleiten.
       if (!isAdmin && !sameName(name, actor)) {
         return jsonResponse({ error: "Du kannst nur deinen eigenen PayPal-Link speichern." });
       }
+      const people = getPeople(ss);
+      const person = ensurePerson(people, name, listInfo.listId);
+      const current = String(person.paypalLink || "");
+      const now = new Date().toISOString();
+
+      if (body.cancelRequest) {
+        updateRecord(people.sheet, people.col, person._row, { paypalRequest: "", paypalRequestedAt: "", updatedAt: now });
+        log("PayPal-Änderung zurückgezogen", actor || name, String(person.name));
+        return jsonResponse({ success: true });
+      }
+
       const raw = String(body.paypalLink || "").trim();
       const user = raw ? paypalUser(raw) : "";
       if (raw && !user) return jsonResponse({ error: "Das sieht nicht wie ein PayPal.me-Link aus (z. B. paypal.me/deinname)." });
       const link = user ? "https://paypal.me/" + user : "";
 
-      const rec = readRecords(links.sheet).find((r) => String(r.listId) === String(listInfo.listId) && sameName(r.name, name));
-      const old = rec ? String(rec.paypalLink || "") : "";
-      if (rec) updateRecord(links.sheet, links.col, rec._row, { name: name, paypalLink: link, updatedAt: new Date().toISOString() });
-      else if (link) appendRecord(links.sheet, links.col, { listId: String(listInfo.listId), name: name, paypalLink: link, updatedAt: new Date().toISOString() });
+      if (isAdmin || !current) {
+        if (!link && !current) return jsonResponse({ success: true, paypalLink: "" });
+        updateRecord(people.sheet, people.col, person._row, { paypalLink: link, paypalRequest: "", paypalRequestedAt: "", updatedAt: now });
+        log("PayPal-Link gespeichert", actor || name, person.name + ": " + (link || "entfernt") + (current && current !== link ? " (vorher " + current + ")" : ""));
+        return jsonResponse({ success: true, paypalLink: link });
+      }
 
-      log("PayPal-Link gespeichert", actor || name, name + ": " + (link || "entfernt") + (old && old !== link ? " (vorher " + old + ")" : ""));
-      return jsonResponse({ success: true, paypalLink: link });
+      if (!link) return jsonResponse({ error: "Entfernen kann den Link nur der Admin. Du kannst aber eine Änderung beantragen." });
+      if (link === current) return jsonResponse({ success: true, paypalLink: current });
+      updateRecord(people.sheet, people.col, person._row, { paypalRequest: link, paypalRequestedAt: now, updatedAt: now });
+      log("PayPal-Änderung beantragt", actor || name, person.name + ": " + current + " → " + link);
+      return jsonResponse({ success: true, requested: true, paypalRequest: link, paypalLink: current });
     }
 
     return jsonResponse({ error: "Unbekannte Aktion" });
@@ -916,11 +1325,14 @@ function modeLabel(mode) {
   return "Mitbringliste + PackSplit";
 }
 
-function updateRowClaims(sheet, rowIndex, needed, claims) {
-  const summary = claims.length === 0
+function claimSummary(needed, claims) {
+  return claims.length === 0
     ? "Offen (" + needed + ")"
     : claims.map(c => c.name + (c.qty > 1 ? " (" + c.qty + "x)" : "") + (c.bought ? " ✓" : "")).join(", ");
-  sheet.getRange(rowIndex, 6).setValue(summary);
+}
+
+function updateRowClaims(sheet, rowIndex, needed, claims) {
+  sheet.getRange(rowIndex, 6).setValue(claimSummary(needed, claims));
   sheet.getRange(rowIndex, 7).setValue(JSON.stringify(claims));
 }
 

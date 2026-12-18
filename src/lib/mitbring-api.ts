@@ -54,13 +54,28 @@ export type Payment = {
   createdBy: string;
   createdAt: string;
 };
-export type PaypalLink = { name: string; paypalLink: string };
+/** paypalRequest: a change the guest asked for and the admin has not decided yet. */
+export type PaypalLink = { name: string; paypalLink: string; paypalRequest: string };
+/** The admin renamed a person: devices still using the old name switch over. */
+export type Rename = { from: string; to: string };
 export type ListData = {
   list: ListInfo;
   items: Item[];
   expenses: Expense[];
   payments: Payment[];
   paypalLinks: PaypalLink[];
+  /** Names of the people the admin (or their own entries) added to this list. */
+  members: string[];
+  renames: Rename[];
+};
+/** A small profile without an account, the same in every list. */
+export type Person = {
+  personId: string;
+  name: string;
+  paypalLink: string;
+  paypalRequest: string;
+  paypalRequestedAt: string;
+  listIds: string[];
 };
 export type LogEntry = {
   timestamp: string;
@@ -186,8 +201,18 @@ export async function fetchList(listId: string): Promise<ListData> {
     expenses: arr(data["expenses"]).map(toExpense),
     payments: arr(data["payments"]).map(toPayment),
     paypalLinks: arr(data["paypalLinks"])
-      .map((l) => ({ name: str(l["name"]).trim(), paypalLink: str(l["paypalLink"]) }))
-      .filter((l) => l.name && l.paypalLink),
+      .map((l) => ({
+        name: str(l["name"]).trim(),
+        paypalLink: str(l["paypalLink"]),
+        paypalRequest: str(l["paypalRequest"]),
+      }))
+      .filter((l) => l.name && (l.paypalLink || l.paypalRequest)),
+    members: (Array.isArray(data["members"]) ? (data["members"] as unknown[]) : [])
+      .map((n) => str(n).trim())
+      .filter(Boolean),
+    renames: arr(data["renames"])
+      .map((r) => ({ from: str(r["from"]).trim(), to: str(r["to"]).trim() }))
+      .filter((r) => r.from && r.to),
     items: arr(data["items"]).map((it) => ({
       itemId: str(it["itemId"]),
       category: str(it["category"]).trim(),
@@ -306,11 +331,72 @@ export function deletePayment(input: Actor & { listId: string; paymentId: string
   return post({ action: "deletePayment", ...input });
 }
 
-/** An empty link removes it. The script only lets guests save their own. */
-export function savePaypalLink(
-  input: Actor & { listId: string; name: string; paypalLink: string },
+/**
+ * The link belongs to the person and counts in every list. A guest sets it once; after that
+ * the script stores a change as a request for the admin (requested: true). The admin sets it
+ * directly; an empty link removes it. cancelRequest takes back the guest's own request.
+ */
+export async function savePaypalLink(
+  input: Actor & { listId: string; name: string; paypalLink: string; cancelRequest?: boolean },
+): Promise<{ requested: boolean }> {
+  const data = await post({ action: "savePaypalLink", ...input });
+  return { requested: data["requested"] === true };
+}
+
+function toPerson(p: Record<string, unknown>): Person {
+  return {
+    personId: str(p["personId"]),
+    name: str(p["name"]).trim(),
+    paypalLink: str(p["paypalLink"]),
+    paypalRequest: str(p["paypalRequest"]),
+    paypalRequestedAt: str(p["paypalRequestedAt"]),
+    listIds: (Array.isArray(p["listIds"]) ? (p["listIds"] as unknown[]) : []).map(str),
+  };
+}
+
+/** All people, sorted by name. */
+export async function fetchPeople(adminKey: string): Promise<Person[]> {
+  const data = await get({ action: "adminPeople", adminKey });
+  return arr(data["people"])
+    .map(toPerson)
+    .filter((p) => p.personId && p.name)
+    .sort((a, b) => a.name.localeCompare(b.name, "de"));
+}
+
+type AdminActor = { adminKey: string; actorName: string };
+
+/** Creates the person if the name is new (existed: false); with listId also adds them to it. */
+export async function addPerson(
+  input: AdminActor & { name: string; listId?: string; paypalLink?: string },
+): Promise<{ existed: boolean; person: Person }> {
+  const data = await post({ action: "addPerson", ...input });
+  return {
+    existed: data["existed"] === true,
+    person: toPerson((data["person"] ?? {}) as Record<string, unknown>),
+  };
+}
+
+/** A new name is taken over in every list: entries, expenses, splits and payments. */
+export async function updatePerson(
+  input: AdminActor & { personId: string; name?: string; paypalLink?: string },
+): Promise<{ renamedEntries: number }> {
+  const data = await post({ action: "updatePerson", ...input });
+  return { renamedEntries: Number(data["renamedEntries"]) || 0 };
+}
+
+/** Removes the profile and its list memberships; entries under the name stay. */
+export function deletePerson(input: AdminActor & { personId: string }) {
+  return post({ action: "deletePerson", ...input });
+}
+
+export function setMembership(
+  input: AdminActor & { personId: string; listId: string; member: boolean },
 ) {
-  return post({ action: "savePaypalLink", ...input });
+  return post({ action: "setMembership", ...input });
+}
+
+export function resolvePaypalRequest(input: AdminActor & { personId: string; approve: boolean }) {
+  return post({ action: "resolvePaypalRequest", ...input });
 }
 
 /** "All expenses are in"; reopen (admin only) makes PackSplit editable again. */

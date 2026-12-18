@@ -8,6 +8,8 @@ import type {
   ListMode,
   Payment,
   PaymentMethod,
+  PaypalLink,
+  Rename,
   Split,
   SplitType,
 } from "./mitbring-api";
@@ -274,7 +276,19 @@ export function knownNames(data: ListData, ...extra: string[]): string[] {
     add(p.toName);
   }
   data.paypalLinks.forEach((l) => add(l.name));
+  data.members.forEach(add);
   return [...names.values()].sort((a, b) => a.localeCompare(b, "de"));
+}
+
+/** The admin renamed this device's name: the new one, else null. */
+export function renamedTo(renames: Rename[], name: string): string | null {
+  const hit = renames.find((r) => sameName(r.from, name) && !sameName(r.to, name));
+  return hit ? hit.to : null;
+}
+
+/** A change of this person's link that waits for the admin; "" when there is none. */
+export function requestFor(links: PaypalLink[], name: string): string {
+  return links.find((l) => sameName(l.name, name))?.paypalRequest ?? "";
 }
 
 /** Guests act only for themselves: an expense is theirs when they paid it. The admin may do all. */
@@ -347,6 +361,20 @@ export const withPaypalLink = (d: ListData, name: string, paypalLink: string): L
   ...d,
   paypalLinks: [
     ...d.paypalLinks.filter((l) => !sameName(l.name, name)),
-    ...(paypalLink ? [{ name, paypalLink }] : []),
+    ...(paypalLink ? [{ name, paypalLink, paypalRequest: "" }] : []),
   ],
 });
+/** A guest asks to change their link (or takes the request back with ""). */
+export const withPaypalRequest = (d: ListData, name: string, paypalRequest: string): ListData => {
+  const current = d.paypalLinks.find((l) => sameName(l.name, name));
+  const paypalLink = current?.paypalLink ?? "";
+  return {
+    ...d,
+    paypalLinks: [
+      ...d.paypalLinks.filter((l) => !sameName(l.name, name)),
+      ...(paypalLink || paypalRequest
+        ? [{ name: current?.name ?? name, paypalLink, paypalRequest }]
+        : []),
+    ],
+  };
+};
