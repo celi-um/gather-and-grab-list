@@ -37,6 +37,11 @@ const SPLIT_OPTIONS = [
   { value: "shares", label: "Anteile" },
 ] as const;
 
+const PRICE_OPTIONS = [
+  { value: "total", label: "Gesamtbetrag" },
+  { value: "unit", label: "Pro Stück" },
+] as const;
+
 const k = (name: string) => name.trim().toLocaleLowerCase("de");
 
 /** A name, with "×2" when the person pays for more than themselves. */
@@ -129,8 +134,12 @@ export function ExpenseForm({
   );
   const [newPerson, setNewPerson] = useState("");
 
-  const amount = parseEuro(amountText) ?? 0;
-  const amountInvalid = amountText.trim() !== "" && parseEuro(amountText) === null;
+  // "Pro Stück": the entered price times the count is the total; only the total is saved.
+  const [priceMode, setPriceMode] = useState<"total" | "unit">("total");
+  const [quantity, setQuantity] = useState(1);
+  const entered = parseEuro(amountText);
+  const amount = priceMode === "unit" ? (entered ?? 0) * quantity : (entered ?? 0);
+  const amountInvalid = amountText.trim() !== "" && entered === null;
 
   const entries: SplitEntry[] =
     splitType === "equal"
@@ -221,7 +230,15 @@ export function ExpenseForm({
       </div>
 
       <div className="space-y-1.5">
-        <Label htmlFor="expense-amount">Gesamtbetrag</Label>
+        <Segmented
+          label="Art des Betrags"
+          options={PRICE_OPTIONS}
+          value={priceMode}
+          onChange={setPriceMode}
+        />
+        <Label htmlFor="expense-amount">
+          {priceMode === "unit" ? "Preis pro Stück" : "Gesamtbetrag"}
+        </Label>
         <EuroInput
           id="expense-amount"
           value={amountText}
@@ -231,6 +248,39 @@ export function ExpenseForm({
         />
         {amountInvalid && (
           <p className="text-sm text-destructive">Bitte als Betrag eingeben, z. B. 12,50</p>
+        )}
+        {priceMode === "unit" && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl bg-muted py-1 pr-1 pl-3">
+            <span className="font-medium">Anzahl</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Weniger Stück"
+                disabled={quantity <= 1}
+                onClick={() => setQuantity(Math.max(1, quantity - 1))}
+                className="flex size-10 items-center justify-center rounded-xl bg-card active:bg-accent disabled:opacity-40"
+              >
+                <Minus className="size-4" />
+              </button>
+              <output className="w-8 text-center font-display text-lg font-semibold tabular-nums">
+                {quantity}
+              </output>
+              <button
+                type="button"
+                aria-label="Mehr Stück"
+                disabled={quantity >= 999}
+                onClick={() => setQuantity(Math.min(999, quantity + 1))}
+                className="flex size-10 items-center justify-center rounded-xl bg-card active:bg-accent disabled:opacity-40"
+              >
+                <Plus className="size-4" />
+              </button>
+            </div>
+          </div>
+        )}
+        {priceMode === "unit" && amount > 0 && (
+          <p className="text-sm text-muted-foreground">
+            {quantity} × {formatEuro(entered ?? 0)} = <strong>{formatEuro(amount)}</strong> gesamt
+          </p>
         )}
       </div>
 

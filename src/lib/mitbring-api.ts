@@ -22,6 +22,8 @@ export type ListInfo = {
   mode: ListMode;
   financeStatus: FinanceStatus;
   settledAt: string;
+  /** "2026-12-31"; "" = no payment deadline set. */
+  dueDate: string;
 };
 
 export type SplitType = "equal" | "exact" | "shares";
@@ -162,6 +164,7 @@ function toListInfo(raw: Record<string, unknown>): ListInfo {
     mode: oneOf(raw["mode"], ["both", "potluck", "splitwise"] as const, "both"),
     financeStatus: raw["financeStatus"] === "settled" ? "settled" : "open",
     settledAt: str(raw["settledAt"]),
+    dueDate: str(raw["dueDate"]),
   };
 }
 
@@ -418,6 +421,11 @@ export function resolvePaypalRequest(input: AdminActor & { personId: string; app
 /** "All my costs are in" (or taken back): for oneself; the admin also for others. */
 export function markCostsDone(input: Actor & { listId: string; name: string; done: boolean }) {
   return post({ action: "markCostsDone", ...input });
+}
+
+/** Admin only: the payment deadline of one list; "" removes it. */
+export function setDueDate(input: Actor & { listId: string; dueDate: string }) {
+  return post({ action: "setDueDate", ...input });
 }
 
 /** Admin only: "all expenses are in"; reopen makes PackSplit editable again. */

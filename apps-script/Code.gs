@@ -25,7 +25,7 @@
  * @OnlyCurrentDoc
  */
 
-const OVERVIEW_HEADERS = ["listId", "title", "date", "sheetName", "createdAt", "mode", "financeStatus", "settledAt"];
+const OVERVIEW_HEADERS = ["listId", "title", "date", "sheetName", "createdAt", "mode", "financeStatus", "settledAt", "dueDate"];
 const LOG_HEADERS = ["timestamp", "listId", "listTitle", "action", "actorName", "isAdmin", "details"];
 const EXPENSE_HEADERS = ["expenseId", "listId", "title", "amountCents", "paidBy", "splitType", "splitsJson", "date", "note", "linkedItemId", "linkedClaimId", "createdBy", "createdAt"];
 const PAYMENT_HEADERS = ["paymentId", "listId", "fromName", "toName", "amountCents", "method", "paidAt", "note", "createdBy", "createdAt"];
@@ -312,7 +312,8 @@ function findListById(overview, ocol, listId) {
         createdAt: at(data[i], "createdAt"),
         mode: LIST_MODES.indexOf(mode) === -1 ? "both" : mode,
         financeStatus: String(at(data[i], "financeStatus")) === "settled" ? "settled" : "open",
-        settledAt: isoStr(at(data[i], "settledAt"))
+        settledAt: isoStr(at(data[i], "settledAt")),
+        dueDate: dateStr(at(data[i], "dueDate"))
       };
     }
   }
@@ -326,7 +327,8 @@ function listJson(info) {
     date: info.date,
     mode: info.mode,
     financeStatus: info.financeStatus,
-    settledAt: info.settledAt
+    settledAt: info.settledAt,
+    dueDate: info.dueDate
   };
 }
 
@@ -1141,6 +1143,16 @@ function doPost(e) {
       updateRecord(overview, ocol, listInfo.rowIndex, { mode: body.mode });
       log("Modus geändert", actor || "Admin", modeLabel(listInfo.mode) + " → " + modeLabel(body.mode));
       return jsonResponse({ success: true, mode: body.mode });
+    }
+
+    // Zahlungsfälligkeit je Liste: nur der Admin, leer = keine Frist.
+    if (action === "setDueDate") {
+      if (!isAdmin) return jsonResponse({ error: "Falsches Admin-Passwort" });
+      const raw = String(body.dueDate == null ? "" : body.dueDate).trim();
+      if (raw !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return jsonResponse({ error: "Ungültiges Datum." });
+      updateRecord(overview, ocol, listInfo.rowIndex, { dueDate: raw });
+      log(raw ? "Zahlungsfrist gesetzt" : "Zahlungsfrist entfernt", actor || "Admin", raw);
+      return jsonResponse({ success: true, dueDate: raw });
     }
 
     if (action === "settleUp") {

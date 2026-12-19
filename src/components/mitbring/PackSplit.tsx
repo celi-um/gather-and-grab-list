@@ -59,6 +59,7 @@ import {
   deletePayment,
   savePaypalLink,
   markCostsDone,
+  setDueDate,
   settleUp,
   updateExpense,
   type Expense,
@@ -239,6 +240,12 @@ export function PackSplit({
     success: ({ reopen }) =>
       reopen ? "PackSplit ist wieder offen" : "Abgerechnet – jetzt nur noch ausgleichen",
   });
+  const dueMutation = useListMutation(listId, {
+    mutationFn: ({ dueDate, by }: { dueDate: string; by: Actor }) =>
+      setDueDate({ listId, dueDate, ...by }),
+    patch: (d, { dueDate }) => ({ ...d, list: { ...d.list, dueDate } }),
+    success: ({ dueDate }) => (dueDate ? "Zahlungsfrist gespeichert" : "Zahlungsfrist entfernt"),
+  });
   const costsDone = useListMutation(listId, {
     mutationFn: ({ done, by }: { done: boolean; by: Actor }) =>
       markCostsDone({ listId, name: by.actorName, done, ...by }),
@@ -320,6 +327,51 @@ export function PackSplit({
               </button>
             )}
           </div>
+        </section>
+      )}
+
+      {(data.list.dueDate || isAdmin) && (
+        <section className="mt-5 rounded-3xl bg-card p-4 shadow-card">
+          {isAdmin ? (
+            <div className="space-y-1.5">
+              <Label htmlFor="due-date">Zahlung fällig bis</Label>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+                <Input
+                  id="due-date"
+                  type="date"
+                  className={fieldClass}
+                  key={data.list.dueDate}
+                  defaultValue={data.list.dueDate}
+                  onBlur={(e) => {
+                    // Saved when the field is left, so a half-typed date is never sent.
+                    if (e.target.value !== data.list.dueDate && e.target.value !== "") {
+                      dueMutation.mutate({ dueDate: e.target.value, by: actor });
+                    }
+                  }}
+                />
+                {data.list.dueDate && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-12 rounded-xl px-4 shadow-none"
+                    onClick={() => dueMutation.mutate({ dueDate: "", by: actor })}
+                  >
+                    Entfernen
+                  </Button>
+                )}
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Gilt nur für diese Liste; alle sehen die Frist.
+              </p>
+            </div>
+          ) : (
+            <p className="font-semibold">
+              Zahlung fällig bis {formatDate(data.list.dueDate)}
+              {data.list.dueDate < todayIso() && (
+                <span className="ml-2 text-sm font-semibold text-destructive">überfällig</span>
+              )}
+            </p>
+          )}
         </section>
       )}
 

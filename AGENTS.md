@@ -14,7 +14,7 @@
 - The admin can set per list that someone pays for several people (`headcount` in `Listen_Teilnehmer`, 1–10, via `setMembership`). It is only a default: a new expense then starts "by shares" with that number; saved splits stay as entered.
 - Renaming a person rewrites the name in every list (claims, item creators, expenses, splits, payments; not the log) and keeps the old name in `formerNames`; devices still using it switch via `renames` in the list data.
 - A personal invitation is `?list=<id>&fuer=<name>`: `GuestList` takes the name once and removes `fuer` from the address at once, asking first if the device already has another name.
-- `ListData` changed shape, so its cache key is `list5_<id>` (admin lists: `adminLists2`); bump them again whenever the cached shape changes.
+- `ListData` changed shape, so its cache key is `list6_<id>` (admin lists: `adminLists3`); bump them again whenever the cached shape changes.
 - List filters are component state kept in sessionStorage, not URL search params; only `?list=` stays in the URL. The same goes for the list/PackSplit view (`packin_view_<id>`) and the PackSplit tab (`packin_split_tab_<id>`). Why: guests re-share the link, and a filtered link would hide items from others.
 - The "besorgt" checkbox exists only in the "Meine" tab, on the guest's own claims; elsewhere it is a status badge.
 - Dark mode is the `dark` class on `<html>`, set before paint by the inline script in `src/routes/__root.tsx` (stored choice, else system preference) and flipped by `ThemeToggle`. Why: a class set after hydration flashes the wrong theme.

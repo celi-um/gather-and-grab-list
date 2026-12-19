@@ -250,6 +250,7 @@ describe("PackSplit – Rechte und Verknüpfungen", () => {
         mode: "both",
         financeStatus: "open",
         settledAt: "",
+        dueDate: "",
       },
       items,
       expenses: [expense("Cem", [["Dana", 100]])],
